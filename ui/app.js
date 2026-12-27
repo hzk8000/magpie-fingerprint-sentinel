@@ -274,6 +274,7 @@
 
     const fusedActive = Object.values(rt.fusedAccounts || {}).filter((x) => !x.restoredAt).length;
     const pendingCount = (rt.pendingRechecks || []).length;
+    const onDemand = rt.mode === "on_demand";
     const sum = rt.lastPatrolSummary;
     const sumText = sum
       ? `正常 ${sum.ok} · 疑似 ${sum.suspect} · 降智 ${sum.degraded}${sum.error ? ` · 错 ${sum.error}` : ""}`
@@ -281,19 +282,19 @@
 
     $("#kpi-grid").innerHTML = `
       <div class="kpi">
-        <div class="kpi-label">定时巡检</div>
-        <div class="kpi-value">${cfg.schedule.enabled ? `每 ${cfg.schedule.intervalMinutes} 分钟` : "已暂停"}</div>
-        <div class="kpi-sub">${cfg.schedule.enabled && rt.nextPatrolAt ? `下次：${esc(fmtCountdown(rt.nextPatrolAt))}` : "可在策略页开启"}</div>
+        <div class="kpi-label">检测模式</div>
+        <div class="kpi-value">${onDemand ? "按需观察" : cfg.schedule.enabled ? `每 ${cfg.schedule.intervalMinutes} 分钟` : "已暂停"}</div>
+        <div class="kpi-sub">${onDemand ? "只读记录新增业务" : rt.nextPatrolAt ? `下次：${esc(fmtCountdown(rt.nextPatrolAt))}` : "可在策略页开启"}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">二次确认队列</div>
         <div class="kpi-value">${pendingCount} 个</div>
-        <div class="kpi-sub">${cfg.recheck.enabled ? `间隔 ${cfg.recheck.delayMinutes} 分钟 · 阈值 ≥${cfg.detection.confidenceThreshold}%` : "未开启二次确认"}</div>
+        <div class="kpi-sub">${!onDemand && cfg.recheck.enabled ? `间隔 ${cfg.recheck.delayMinutes} 分钟 · 阈值 ≥${cfg.detection.confidenceThreshold}%` : "未开启二次确认"}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">自动熔断</div>
-        <div class="kpi-value">${cfg.fuse.enabled ? `已开启（${fusedActive} 熔断中）` : "仅告警"}</div>
-        <div class="kpi-sub">保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}</div>
+        <div class="kpi-value">${onDemand ? "已暂停" : cfg.fuse.enabled ? `已开启（${fusedActive} 熔断中）` : "仅告警"}</div>
+        <div class="kpi-sub">${onDemand ? `${fusedActive} 个账号熔断中` : `保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}`}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">最近一次巡检</div>
@@ -301,6 +302,36 @@
         <div class="kpi-sub">${esc(sumText)}</div>
       </div>
     `;
+  }
+
+  function renderActivity() {
+    const { mode, activity } = state.runtime || {};
+    $("#activity-box").classList.toggle("hidden", mode !== "on_demand");
+    if (mode !== "on_demand" || !activity) return;
+    const reasons = {
+      probe: "内部探测", auxiliary: "辅助请求", unsuccessful: "失败或转交", duplicate: "重复请求",
+      account_missing: "账号缺失", account_unknown: "账号未匹配", account_ambiguous: "账号冲突",
+      session_missing: "会话缺失", disabled: "账号停用", provider: "非 Codex", unconfigured: "未配置目标",
+      model_missing: "模型缺失", malformed: "日志格式错误", invalid_time: "时间异常", stale: "积压仅计数",
+      rotated: "日志轮转，已跳到文件末尾", truncated: "日志截断，已跳到文件末尾",
+      oversize: "已跳过超长行", missing: "日志文件曾缺失", log_unavailable: "日志读取失败",
+      directory_unavailable: "账号目录读取失败", save_failed: "状态保存失败",
+    };
+    const rows = Object.values(activity.targets).map((target) => `
+      <div class="item-row">
+        <div class="item-main">
+          <div class="item-title">${esc(target.account)} <span class="mono muted">${esc(target.model)}</span></div>
+          <div class="item-meta">最近业务 ${esc(fmtTime(target.lastActivityAt))} · 累计 ${esc(target.count)} 条</div>
+        </div>
+      </div>`);
+    $("#activity-list").innerHTML = rows.join("") || '<div class="empty">等待目标账号的新业务</div>';
+    const skips = Object.entries(activity.skipped).map(([reason, count]) => `${reasons[reason] || reason} ${count}`);
+    $("#activity-skips").textContent = skips.length ? "已跳过 · " + skips.join(" · ") : "";
+    const gap = activity.lastGap;
+    $("#activity-gap").textContent = [
+      activity.error && reasons[activity.error],
+      gap && `最近缺口 ${fmtTime(gap.at)} · ${reasons[gap.reason] || gap.reason}`,
+    ].filter(Boolean).join(" · ");
   }
 
   function renderRecheckQueue() {
@@ -507,6 +538,7 @@
   function fillPolicyForm() {
     const cfg = state.config;
     if (!cfg) return;
+    $("#cfg-mode").value = cfg.mode || "legacy";
     $("#cfg-schedule-enabled").checked = cfg.schedule.enabled;
     $("#cfg-interval").value = cfg.schedule.intervalMinutes;
     $("#cfg-delay-targets").value = cfg.schedule.delayBetweenTargetsSec;
@@ -553,6 +585,10 @@
   }
 
   function syncPolicyVisualStates() {
+    const onDemand = $("#cfg-mode").value === "on_demand";
+    for (const card of ["schedule", "recheck", "cooldown", "speed", "fuse"]) {
+      $("#card-" + card).classList.toggle("hidden", onDemand);
+    }
     $("#body-schedule")?.classList.toggle("is-dimmed", !$("#cfg-schedule-enabled").checked);
     $("#field-recheck-delay")?.classList.toggle("is-dimmed", !$("#cfg-recheck-enabled").checked);
     $("#body-fuse")?.classList.toggle("is-dimmed", !$("#cfg-fuse-enabled").checked);
@@ -870,6 +906,7 @@
     renderProxyRiskBanner();
     renderRunningBanner();
     renderKpis();
+    renderActivity();
     renderRecheckQueue();
     renderAccounts();
     renderProbe();
@@ -1127,6 +1164,7 @@
 
     $("#cfg-interval").addEventListener("input", syncPolicyVisualStates);
     [
+      "#cfg-mode",
       "#cfg-schedule-enabled",
       "#cfg-recheck-enabled",
       "#cfg-fuse-enabled",
@@ -1143,6 +1181,7 @@
       const btn = $("#btn-save-policy");
       btn.disabled = true;
       const body = {
+        mode: $("#cfg-mode").value,
         schedule: {
           enabled: $("#cfg-schedule-enabled").checked,
           intervalMinutes: Number($("#cfg-interval").value),

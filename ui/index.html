@@ -45,6 +45,13 @@
       <section id="panel-overview" class="panel active">
         <div id="kpi-grid" class="kpi-grid"></div>
 
+        <div id="activity-box" class="card hidden">
+          <div class="card-head"><h2>Codex 业务活动</h2></div>
+          <div id="activity-list" class="list"></div>
+          <p id="activity-skips" class="muted small"></p>
+          <p id="activity-gap" class="small"></p>
+        </div>
+
         <div id="recheck-box" class="card warn-card hidden">
           <div class="card-head">
             <div>
@@ -158,6 +165,17 @@
       <section id="panel-policy" class="panel">
         <div id="policy-form" class="stack">
           <div class="section-label">核心巡检与熔断</div>
+
+          <div class="card">
+            <label>
+              <span>检测模式</span>
+              <select id="cfg-mode">
+                <option value="legacy">常规巡检</option>
+                <option value="on_demand">按需（只读观察）</option>
+              </select>
+            </label>
+            <p class="muted small">按需模式从当前日志末尾记录新增业务，取消待复检，暂停定时巡检、速度预检及冷却复测。可手动检测。</p>
+          </div>
 
           <div class="card" id="card-schedule">
             <div class="card-head">

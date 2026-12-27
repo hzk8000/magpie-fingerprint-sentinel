@@ -16,6 +16,7 @@ export function getDataDir(customDir) {
 
 export function createDefaultConfig() {
   return {
+    mode: "legacy",
     schedule: {
       enabled: true,
       intervalMinutes: 120,
@@ -203,6 +204,7 @@ export function normalizeConfig(input, existing = null) {
     : prev.targets || [];
 
   return {
+    mode: ["legacy", "on_demand"].includes(src.mode) ? src.mode : prev.mode,
     schedule: {
       enabled: pickBool(s.enabled, prev.schedule.enabled),
       intervalMinutes: clampInt(s.intervalMinutes ?? prev.schedule.intervalMinutes, 5, 10080, def.schedule.intervalMinutes),
@@ -390,11 +392,12 @@ export class ConfigStore {
   }
 
   save(patch) {
-    this.config = normalizeConfig(patch, this.config);
+    const next = normalizeConfig(patch, this.config);
     this.ensureDir();
     const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.config, null, 2) + "\n", { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
     fs.renameSync(tmp, this.filePath);
+    this.config = next;
     try {
       fs.chmodSync(this.filePath, 0o600);
     } catch {

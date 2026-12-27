@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { sleepAbortable } from "./local-detector.js";
 import { dispatchNotifications, fmtBeijingTime } from "./notifier.js";
 import { scanUsageSpeed } from "./speed-watch.js";
+import { activityKey, applyActivityBatch, readActivityBatch } from "./activity.js";
 
 function norm(s) {
   return String(s || "").trim().toLowerCase();
@@ -169,7 +170,7 @@ function getBeijingHour(now = new Date()) {
 }
 
 function stateKey(provider, account, model) {
-  return `${provider}::${account || "_default"}::${model}`;
+  return activityKey(provider, account || "_default", model);
 }
 
 function fuseKey(provider, account) {
@@ -199,6 +200,11 @@ export class GuardEngine extends EventEmitter {
     this.speedTimer = null;
     this.digestTimer = null;
     this.bankTimer = null;
+    this.activityTimer = null;
+    this.scanningActivity = false;
+    this.activityError = null;
+    this.mode = configStore.get().mode;
+    this.modeGeneration = 0;
 
     this.latestSpeedMetrics = {};
     this.lastProbeResult = null;
@@ -268,11 +274,12 @@ export class GuardEngine extends EventEmitter {
         this.restorePendingRechecks();
         this.rescheduleAll();
         this.fpClient?.ensureBankFreshInBackground?.();
-        this.refreshSpeedMetricsOnly();
+        if (this.legacyAllowed()) this.refreshSpeedMetricsOnly();
       });
   }
 
   restorePendingRechecks() {
+    if (!this.legacyAllowed()) return;
     const saved = this.stateStore.state.pendingRechecks || {};
     const now = Date.now();
     const maxStaleMs = 30 * 60 * 1000;
@@ -295,7 +302,7 @@ export class GuardEngine extends EventEmitter {
   }
 
   clearAuxTimers() {
-    for (const key of ["cooldownTimer", "speedTimer", "digestTimer", "bankTimer"]) {
+    for (const key of ["cooldownTimer", "speedTimer", "digestTimer", "bankTimer", "activityTimer"]) {
       if (this[key]) {
         clearInterval(this[key]);
         this[key] = null;
@@ -305,6 +312,7 @@ export class GuardEngine extends EventEmitter {
 
   stop() {
     this.stopped = true;
+    this.modeGeneration++;
     if (this.patrolTimer) {
       clearTimeout(this.patrolTimer);
       this.patrolTimer = null;
@@ -316,7 +324,65 @@ export class GuardEngine extends EventEmitter {
     this.runningTask?.abortController?.abort();
   }
 
+  legacyAllowed(generation = this.modeGeneration) {
+    return !this.stopped && generation === this.modeGeneration && this.configStore.get().mode !== "on_demand";
+  }
+
+  async scanActivity() {
+    const cfg = this.configStore.get();
+    if (this.stopped || cfg.mode !== "on_demand" || this.scanningActivity) return [];
+    this.scanningActivity = true;
+    const generation = this.modeGeneration;
+    let error = "log_unavailable";
+    try {
+      const batch = readActivityBatch(this.stateStore.state.activity, cfg.targets);
+      if (!batch) {
+        if (this.activityError) {
+          this.activityError = null;
+          this.emitUpdate("activity");
+        }
+        return [];
+      }
+      error = "directory_unavailable";
+      const providers = batch.needsAccounts ? await this.magpieClient.getSubscriptionProviders() : [];
+      if (generation !== this.modeGeneration || cfg !== this.configStore.get()) return [];
+      const events = applyActivityBatch(batch, providers);
+      error = "save_failed";
+      this.stateStore.commitActivity(batch.next);
+      this.activityError = null;
+      for (const event of events) this.emit("activity", event);
+      this.emitUpdate("activity");
+      return events;
+    } catch {
+      if (this.activityError !== error) {
+        this.activityError = error;
+        this.emitUpdate("activity_error");
+      }
+      return [];
+    } finally {
+      this.scanningActivity = false;
+    }
+  }
+
   rescheduleAll() {
+    const mode = this.configStore.get().mode;
+    const changed = this.mode !== mode;
+    if (changed) {
+      this.mode = mode;
+      this.modeGeneration++;
+      if (this.runningTask?.automatic) this.runningTask.abortController.abort();
+    }
+    if (mode === "on_demand") {
+      for (const item of this.pendingRechecks.values()) clearTimeout(item.timer);
+      this.pendingRechecks.clear();
+      const state = this.stateStore.state;
+      if (changed) state.activity.cursor = null;
+      if (Object.keys(state.pendingRechecks).length) {
+        state.pendingRechecks = {};
+        for (const account of Object.values(state.accountStates)) account.recheckDueAt = null;
+        this.stateStore.save();
+      }
+    }
     this.reschedulePatrol();
     this.rescheduleAuxTimers();
   }
@@ -327,7 +393,7 @@ export class GuardEngine extends EventEmitter {
       this.patrolTimer = null;
     }
     const cfg = this.configStore.get();
-    if (this.stopped || !cfg.schedule.enabled) {
+    if (!this.legacyAllowed() || !cfg.schedule.enabled) {
       this.nextPatrolAt = null;
       this.emitUpdate("schedule");
       return;
@@ -342,7 +408,9 @@ export class GuardEngine extends EventEmitter {
     }
 
     this.nextPatrolAt = new Date(Date.now() + delayMs).toISOString();
+    const generation = this.modeGeneration;
     this.patrolTimer = setTimeout(() => {
+      if (!this.legacyAllowed(generation)) return;
       this.patrolTimer = null;
       this.runScheduledPatrol().catch((err) => console.warn(`[fingerprint-sentinel] Scheduled patrol error: ${err?.message || err}`));
     }, delayMs);
@@ -355,19 +423,26 @@ export class GuardEngine extends EventEmitter {
     if (this.stopped) return;
     const cfg = this.configStore.get();
 
+    const generation = this.modeGeneration;
     const startInterval = (fn, ms) => {
-      const t = setInterval(fn, ms);
+      const t = setInterval(() => {
+        if (generation === this.modeGeneration && !this.stopped) fn();
+      }, ms);
       if (typeof t.unref === "function") t.unref();
       return t;
     };
 
-    if (cfg.cooldownRecheck?.enabled) {
+    if (cfg.mode === "on_demand") {
+      this.scanActivity();
+      this.activityTimer = startInterval(() => this.scanActivity(), 2000);
+    }
+    if (this.legacyAllowed() && cfg.cooldownRecheck?.enabled) {
       this.cooldownTimer = startInterval(
         () => this.runDueCooldownRechecks().catch((e) => console.warn(`[fingerprint-sentinel] Cooldown recheck error: ${e?.message || e}`)),
         15 * 60 * 1000,
       );
     }
-    if (cfg.speedWatch?.enabled) {
+    if (this.legacyAllowed() && cfg.speedWatch?.enabled) {
       this.speedTimer = startInterval(
         () => this.runSpeedWatchScan().catch((e) => console.warn(`[fingerprint-sentinel] Speed watch error: ${e?.message || e}`)),
         Math.max(5, cfg.speedWatch.intervalMinutes || 20) * 60 * 1000,
@@ -398,8 +473,9 @@ export class GuardEngine extends EventEmitter {
   }
 
   async runSpeedWatchScan() {
+    const generation = this.modeGeneration;
     const cfg = this.configStore.get();
-    if (!cfg.speedWatch?.enabled) return { scanned: false, triggered: [] };
+    if (!this.legacyAllowed() || !cfg.speedWatch?.enabled) return { scanned: false, triggered: [] };
 
     const { metrics, anomalies } = this.scanSpeedFn({
       spikePercent: cfg.speedWatch.spikePercent,
@@ -418,6 +494,7 @@ export class GuardEngine extends EventEmitter {
     if (!enabledRules.length) return { scanned: true, triggered: [] };
 
     const subProviders = await this.magpieClient.getSubscriptionProviders().catch(() => []);
+    if (!this.legacyAllowed(generation)) return { scanned: true, triggered: [] };
     const enabledAccountSet = new Set();
     for (const p of subProviders) {
       for (const a of p.accounts || []) {
@@ -470,6 +547,8 @@ export class GuardEngine extends EventEmitter {
   }
 
   async runDueCooldownRechecks({ force = false } = {}) {
+    const generation = this.modeGeneration;
+    if (!this.legacyAllowed()) return [];
     const cfg = this.configStore.get();
     if (!force && !cfg.cooldownRecheck?.enabled) return [];
     if (typeof this.fpClient?.checkHealth === "function" && !(await this.fpClient.checkHealth())?.ok) return [];
@@ -481,6 +560,7 @@ export class GuardEngine extends EventEmitter {
     const checked = [];
 
     for (const [fk, rec] of Object.entries(this.stateStore.state.fusedAccounts || {})) {
+      if (!this.legacyAllowed(generation)) break;
       if (!rec || rec.restoredAt) continue;
 
       const pInfo = subProviders.find((p) => p.id === rec.provider);
@@ -496,9 +576,11 @@ export class GuardEngine extends EventEmitter {
       if (!force && Number.isFinite(lastTs) && Date.now() - lastTs < intervalMs) continue;
 
       const outcome = await this.enqueue(async () => {
+        if (!this.legacyAllowed(generation)) return { status: "skipped" };
         const abortController = new AbortController();
         this.runningTask = {
           type: "cooldown_recheck",
+          automatic: true,
           startedAt: new Date().toISOString(),
           total: 1,
           progress: 0,
@@ -576,6 +658,7 @@ export class GuardEngine extends EventEmitter {
   }
 
   async executeCooldownCheck(item, fk, signal) {
+    if (!this.legacyAllowed()) return { status: "skipped" };
     const cfg = this.configStore.get();
     const nowIso = new Date().toISOString();
     const rec = this.stateStore.state.fusedAccounts[fk];
@@ -590,6 +673,7 @@ export class GuardEngine extends EventEmitter {
       return { status: "error", error: err?.message || String(err) };
     }
 
+    if (signal?.aborted || !this.legacyAllowed()) return { status: "skipped" };
     rec.lastCooldownCheckAt = nowIso;
     const key = stateKey(item.provider, item.account, item.model);
 
@@ -784,7 +868,7 @@ export class GuardEngine extends EventEmitter {
 
   async runScheduledPatrol() {
     const cfg = this.configStore.get();
-    if (!cfg.schedule.enabled || this.stopped) return;
+    if (!cfg.schedule.enabled || !this.legacyAllowed()) return;
     if (!isWithinScheduleWindow(cfg.schedule, new Date())) {
       this.stateStore.addEvent({ type: "patrol_skipped", level: "info", title: "定时巡检跳过（不在工作时段内）" });
       this.reschedulePatrol();
@@ -850,7 +934,10 @@ export class GuardEngine extends EventEmitter {
   }
 
   async runPatrol({ trigger = "manual" } = {}) {
+    const generation = this.modeGeneration;
+    const automatic = trigger !== "manual";
     return this.enqueue(async () => {
+      if (automatic && !this.legacyAllowed(generation)) return;
       const cfg = this.configStore.get();
       const startedAt = Date.now();
 
@@ -873,6 +960,7 @@ export class GuardEngine extends EventEmitter {
       }
 
       const items = await this.resolvePatrolItems(cfg);
+      if (automatic && !this.legacyAllowed(generation)) return;
       const summary = { trigger, total: items.length, ok: 0, suspect: 0, degraded: 0, uncertain: 0, error: 0 };
       if (!items.length) {
         this.stateStore.state.lastPatrolAt = new Date().toISOString();
@@ -886,6 +974,7 @@ export class GuardEngine extends EventEmitter {
       const abortController = new AbortController();
       this.runningTask = {
         type: trigger === "schedule" ? "scheduled_patrol" : "manual_patrol",
+        automatic,
         startedAt: new Date(startedAt).toISOString(),
         total: items.length,
         progress: 0,
@@ -908,7 +997,7 @@ export class GuardEngine extends EventEmitter {
           this.runningTask.current = { provider: item.provider, account: item.account, model: item.model };
           this.emitUpdate("patrol_progress");
 
-          const outcome = await this.executeCheck(item, { phase: "primary", trigger, signal: abortController.signal });
+          const outcome = await this.executeCheck(item, { phase: "primary", trigger, generation, signal: abortController.signal });
           if (outcome.status in summary) summary[outcome.status]++;
           else summary.error++;
 
@@ -933,13 +1022,17 @@ export class GuardEngine extends EventEmitter {
   }
 
   async runSingleCheckNow({ provider, account, model, allowFuse = true, trigger = "manual_single" }) {
+    const generation = this.modeGeneration;
+    const automatic = trigger !== "manual_single" && trigger !== "manual";
     return this.enqueue(async () => {
+      if (automatic && !this.legacyAllowed(generation)) return { status: "skipped" };
       if (typeof this.fpClient?.checkHealth === "function") {
         const fpHealth = await this.fpClient.checkHealth();
         if (!fpHealth?.ok) throw new Error(fpHealth?.error || "Magpie 本地网关未就绪，请检查网关连接");
       }
       const cfg = this.configStore.get();
       const subs = await this.magpieClient.getSubscriptionProviders().catch(() => []);
+      if (automatic && !this.legacyAllowed(generation)) return { status: "skipped" };
       const pInfo = subs.find((p) => p.id === provider) || null;
       const accInfo = pInfo?.accounts?.find((a) => norm(a.user) === norm(account)) || null;
       const rule = (cfg.targets || []).find((r) => r.model === model && r.provider === provider) || {
@@ -951,6 +1044,7 @@ export class GuardEngine extends EventEmitter {
       const abortController = new AbortController();
       this.runningTask = {
         type: trigger === "speed_watch" ? "speed_triggered_check" : "single_check",
+        automatic,
         startedAt: new Date().toISOString(),
         total: 1,
         progress: 0,
@@ -970,7 +1064,7 @@ export class GuardEngine extends EventEmitter {
             accountEnabled: accInfo ? accInfo.enabled : true,
             model,
           },
-          { phase: "primary", trigger, allowFuse, signal: abortController.signal },
+          { phase: "primary", trigger, generation, allowFuse, signal: abortController.signal },
         );
       } finally {
         this.runningTask = null;
@@ -1090,22 +1184,26 @@ export class GuardEngine extends EventEmitter {
   }
 
   armRecheckTimer(key, entry, delayMs) {
+    if (!this.legacyAllowed()) return;
+    const generation = this.modeGeneration;
     if (this.pendingRechecks.has(key)) {
       clearTimeout(this.pendingRechecks.get(key).timer);
       this.pendingRechecks.delete(key);
     }
 
     const timer = setTimeout(() => {
+      if (!this.legacyAllowed(generation)) return;
       this.pendingRechecks.delete(key);
       if (this.stateStore.state.pendingRechecks?.[key]) {
         delete this.stateStore.state.pendingRechecks[key];
         this.stateStore.save();
       }
-      if (this.stopped) return;
       this.enqueue(async () => {
+        if (!this.legacyAllowed(generation)) return;
         const abortController = new AbortController();
         this.runningTask = {
           type: "recheck",
+          automatic: true,
           startedAt: new Date().toISOString(),
           total: 1,
           progress: 0,
@@ -1150,6 +1248,7 @@ export class GuardEngine extends EventEmitter {
   }
 
   scheduleRecheck(item, firstEval) {
+    if (!this.legacyAllowed()) return null;
     const cfg = this.configStore.get();
     const key = stateKey(item.provider, item.account, item.model);
     const delayMs = Math.max(1000, Math.round(cfg.recheck.delayMinutes * 60 * 1000));
@@ -1180,8 +1279,13 @@ export class GuardEngine extends EventEmitter {
     return dueAt;
   }
 
-  async executeCheck(item, { phase = "primary", trigger = "manual", firstCheck = null, allowFuse = true, signal } = {}) {
+  async executeCheck(item, {
+    phase = "primary", trigger = "manual", firstCheck = null, allowFuse = true, signal,
+    generation = this.modeGeneration,
+  } = {}) {
+    const automatic = phase === "recheck" || !["manual", "manual_single"].includes(trigger);
     const cfg = this.configStore.get();
+    if (automatic && cfg.mode === "on_demand") return { status: "skipped" };
     const key = stateKey(item.provider, item.account, item.model);
     const nowIso = new Date().toISOString();
 
@@ -1192,6 +1296,15 @@ export class GuardEngine extends EventEmitter {
       evaluation = makeErrorEvaluation(item.model, err?.message || String(err));
     }
 
+    if (signal?.aborted) return { status: "skipped" };
+    if (generation !== this.modeGeneration || this.configStore.get().mode === "on_demand") {
+      this.stateStore.addEvent({
+        type: "manual_check", level: evaluation.verdict === "ok" ? "success" : "warning",
+        trigger, provider: item.provider, account: item.account, model: item.model,
+        title: "手动检测：" + (item.account || item.model), detail: evaluation.reason,
+      });
+      return { status: evaluation.verdict, evaluation };
+    }
     const prevState = this.stateStore.state.accountStates[key] || {};
 
     if (evaluation.verdict === "ok") {
@@ -1381,7 +1494,8 @@ export class GuardEngine extends EventEmitter {
       return { status: "suspect", evaluation, recheckDueAt: dueAt, proxyRisk };
     }
 
-    const fuseResult = await this.maybeFuseAccount(item, evaluation, { allowFuse, nowIso });
+    const fuseResult = await this.maybeFuseAccount(item, evaluation, { allowFuse, nowIso, signal });
+    if (signal?.aborted) return { status: "skipped" };
     const proxyRisk = this.detectConcurrentProxyRisk(item.provider, item.account);
     const cooldownMs = (cfg.fuse.alertCooldownMinutes || 60) * 60 * 1000;
     const lastAlertAt = prevState.lastAlertAt ? Date.parse(prevState.lastAlertAt) : 0;
@@ -1454,7 +1568,7 @@ export class GuardEngine extends EventEmitter {
     return { status: "degraded", evaluation, fuseResult, proxyRisk, notifyResults };
   }
 
-  async maybeFuseAccount(item, evaluation, { allowFuse = true, nowIso }) {
+  async maybeFuseAccount(item, evaluation, { allowFuse = true, nowIso, signal }) {
     const cfg = this.configStore.get();
     if (!allowFuse || !cfg.fuse.enabled) {
       return { action: "disabled", shortSummary: "仅告警（未开启自动熔断）", summary: "自动熔断未开启（仅告警）" };
@@ -1485,6 +1599,7 @@ export class GuardEngine extends EventEmitter {
       }
 
       const hours = cfg.fuse.durationHours || 0;
+      if (signal?.aborted || !this.legacyAllowed()) return { action: "disabled", summary: "已取消自动熔断" };
       await this.magpieClient.disableAccount({ agent: pInfo.agent, user: targetAcc.user, hours });
 
       const durationText = hours > 0 ? `停用 ${hours} 小时后自动恢复` : "停用直到手动恢复";
@@ -1591,7 +1706,10 @@ export class GuardEngine extends EventEmitter {
       if (Date.parse(r?.at || "") >= riskCutoff) activeProxyRisks[prov] = r;
     }
 
+    const { targets, skipped, lastSkip, lastGap } = this.stateStore.state.activity;
     return {
+      mode: this.configStore.get().mode,
+      activity: { targets, skipped, lastSkip, lastGap, error: this.activityError },
       running: this.runningTask
         ? {
             type: this.runningTask.type,

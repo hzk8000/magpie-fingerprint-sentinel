@@ -4,6 +4,10 @@ import { getDataDir } from "./config.js";
 
 const MAX_EVENTS = 500;
 
+function initialActivity() {
+  return { cursor: null, seen: [], targets: {}, skipped: {}, lastSkip: null, lastGap: null };
+}
+
 export function createInitialState() {
   return {
     lastPatrolAt: null,
@@ -16,6 +20,7 @@ export function createInitialState() {
     proxyRiskAlerts: {},
     speedTriggerCooldowns: {},
     pendingRechecks: {},
+    activity: initialActivity(),
     events: [],
   };
 }
@@ -43,6 +48,7 @@ export class StateStore {
           proxyRiskAlerts: parsed.proxyRiskAlerts || {},
           speedTriggerCooldowns: parsed.speedTriggerCooldowns || {},
           pendingRechecks: parsed.pendingRechecks || {},
+          activity: { ...initialActivity(), ...parsed.activity },
           events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : [],
         };
       }
@@ -65,6 +71,17 @@ export class StateStore {
       fs.chmodSync(this.filePath, 0o600);
     } catch {
       // chmod is a no-op on Windows
+    }
+  }
+
+  commitActivity(next) {
+    const previous = this.state.activity;
+    this.state.activity = next;
+    try {
+      this.save();
+    } catch (err) {
+      this.state.activity = previous;
+      throw err;
     }
   }
 
