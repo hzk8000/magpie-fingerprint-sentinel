@@ -186,6 +186,8 @@ export class DemandScheduler {
   }
 
   finish(key, result) {
+    // After shutdown only the new owner can reconcile the durable intent.
+    if (this.engine.stopped) return { ...result, verdict: "skipped", reason: "superseded" };
     const activity = structuredClone(this.store.state.activity);
     const row = activity.targets[key];
     const { provider, account, model, pending } = row;

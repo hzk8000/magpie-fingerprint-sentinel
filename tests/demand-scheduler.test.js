@@ -5,6 +5,7 @@ import path from "node:path";
 import { GuardEngine } from "../src/engine.js";
 import { ConfigStore } from "../src/config.js";
 import { StateStore } from "../src/storage.js";
+import { reviewPolicy } from "../src/review-policy.js";
 
 const model = "codex/gpt-6.3-astra";
 const target = { provider: "codex", account: "a", model };
@@ -287,6 +288,62 @@ test("重启对账复用已保存的探测结果，只计一次", async () => {
   await engine.queue;
   expect(calls).toHaveLength(1);
   expect(view()).toMatchObject({ lastProbe: { verdict: "trusted" }, usage: { requests: 3 }, unverified: 0 });
+});
+
+test("关闭前的在途回调不能覆盖重启后的对账和新业务", async () => {
+  const gate = Promise.withResolvers();
+  detect = () => gate.promise;
+  append();
+  await engine.scanActivity();
+  await Promise.resolve();
+  const old = engine;
+  old.stop();
+  engine = create();
+  engine.rescheduleAll();
+  append();
+  await drain();
+  expect(view().count).toBe(2);
+  gate.resolve(trusted);
+  await old.queue;
+  expect(new StateStore(dir).state.activity.targets[key]).toEqual(view());
+});
+
+test("真实策略跨重启晋升闲置前的业务，联合异常只提交一次复核", async () => {
+  detect = async input => {
+    const at = new Date().toISOString();
+    return {
+      ...target, ...trusted, probeId: input.probeId, accountId: "login-a", prediction: "gpt-6.3-astra",
+      probability: 0.999, decision: "scored", verified: 3, startedAt: at, scoredAt: at, at,
+    };
+  };
+  function business(out, reasoning) {
+    jest.advanceTimersByTime(2000);
+    const row = {
+      t: new Date(Date.now() - 1200).toISOString(), ms: 1200, flow_ms: 1000, provider: "codex",
+      providerAccount: "a", session: "demo", rid: String(++seq), model, status: 200,
+      effort: "medium", tier_sent: "default", out, reasoning,
+    };
+    fs.appendFileSync(process.env.MAGPIE_USAGE_LOG, JSON.stringify(row) + "\n");
+  }
+  engine.reviewPolicy = reviewPolicy;
+  business(100, 10);
+  await drain();
+  for (let i = 0; i < 8; i++) business(100, 10);
+  await drain();
+  engine.stop();
+  jest.advanceTimersByTime(72 * 3600000);
+  engine = create();
+  engine.reviewPolicy = reviewPolicy;
+  business(60, 80);
+  await drain();
+  const baseline = () => Object.values(new StateStore(dir).state.activity.baselines[key].business)[0].trusted;
+  const original = baseline();
+  expect(original).toMatchObject({ count: 8, tps: 100, reasoning: 10 });
+  for (let i = 0; i < 10; i++) business(60, 80);
+  await drain();
+  expect(calls.map(c => c.reasons)).toEqual([["first"], ["resume"], ["reasoning_speed_down"]]);
+  expect(baseline()).toEqual(original);
+  expect(view().usage.requests).toBe(9);
 });
 
 test("手工先发时合并异常保持只读，下一次业务可重新核验", async () => {
