@@ -4,7 +4,7 @@ import { defaultUsageLogPath } from "./speed-watch.js";
 
 const BATCH_BYTES = 1024 * 1024;
 const MAX_SEEN = 4096;
-const MAX_AGE_MS = 5 * 60 * 1000;
+export const MAX_AGE_MS = 5 * 60 * 1000;
 
 function digest(data) {
   return createHash("sha256").update(data).digest("hex");
