@@ -229,6 +229,12 @@ class ScopedGatewayProxy {
 
   async ensureStarted() {
     if (this.server && this.port) return this.port;
+    // Different accounts can start their first round concurrently.
+    this.starting ??= this.startServer().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  async startServer() {
     const server = http.createServer((req, res) => {
       this.handleRequest(req, res).catch((err) => {
         if (!res.headersSent) {
@@ -258,7 +264,7 @@ class ScopedGatewayProxy {
     return this.port;
   }
 
-  registerRoute({ model, account, session, api, signal }) {
+  registerRoute({ model, account, session, api, signal, onRequest }) {
     const token = `fg-${crypto.randomBytes(18).toString("hex")}`;
     const entry = {
       token,
@@ -267,6 +273,7 @@ class ScopedGatewayProxy {
       session,
       api,
       signal,
+      onRequest,
       provenance: { session, requestedModel: model, provider: undefined, model: undefined, mismatch: false },
     };
     this.routes.set(token, entry);
@@ -335,6 +342,7 @@ class ScopedGatewayProxy {
     res.on("close", onResClose);
 
     try {
+      if (!upstreamAbort.signal.aborted) entry.onRequest?.();
       const upstreamRes = await this.fetch(`${gwUrl}${pathname}`, {
         method: "POST",
         headers: outHeaders,
@@ -343,6 +351,7 @@ class ScopedGatewayProxy {
         redirect: "error",
       });
 
+      entry.provenance.status = upstreamRes.status;
       const respProvider = decodeHeaderValue(upstreamRes.headers.get("x-magpie-provider"));
       const respModel = decodeHeaderValue(upstreamRes.headers.get("x-magpie-model"));
       if (respProvider) entry.provenance.provider = respProvider;
@@ -384,6 +393,7 @@ class ScopedGatewayProxy {
   }
 
   async close() {
+    if (this.starting) await this.starting;
     this.routes.clear();
     if (!this.server) return;
     const srv = this.server;
@@ -867,7 +877,7 @@ export class LocalFingerprintDetector {
       deadlineSeconds = 300,
       retryOnError = 1,
     },
-    { signal, sampleRetryDelayMs = 5000 } = {},
+    { signal, sampleRetryDelayMs = 5000, onRequest } = {},
   ) {
     const detector = await this.ensureDetector();
     const proxyPort = await this.proxy.ensureStarted();
@@ -932,7 +942,10 @@ export class LocalFingerprintDetector {
         }
 
         const session = `fp-sentinel-${crypto.randomUUID()}`;
-        const routeEntry = this.proxy.registerRoute({ model, account, session, api: resolvedApi, signal: combinedSignal });
+        const routeEntry = this.proxy.registerRoute({
+          model, account, session, api: resolvedApi, signal: combinedSignal,
+          onRequest: () => onRequest?.({ session, index: idx, attempt }),
+        });
         const remainSec = Math.max(10, Math.min(180, Math.floor((deadlineMs - Date.now()) / 1000)));
         try {
           const sample = await this.requestSample(

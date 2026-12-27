@@ -148,7 +148,7 @@ export class MagpieClient {
     );
   }
 
-  async api(method, pathname, { body, retryAuth = true, timeoutMs = 10000 } = {}) {
+  async api(method, pathname, { body, retryAuth = true, timeoutMs = 10000, redirect = "follow" } = {}) {
     const { url, cookie } = await this.authenticate(false);
     const headers = { Accept: "application/json" };
     if (cookie) headers.Cookie = cookie;
@@ -162,12 +162,13 @@ export class MagpieClient {
       method,
       headers,
       body: payload,
+      redirect,
       signal: AbortSignal.timeout(timeoutMs),
     });
 
     if (res.status === 401 && retryAuth) {
       this.cookie = "";
-      return this.api(method, pathname, { body, retryAuth: false, timeoutMs });
+      return this.api(method, pathname, { body, retryAuth: false, timeoutMs, redirect });
     }
 
     const text = await res.text();
@@ -299,9 +300,11 @@ export class MagpieClient {
     return list;
   }
 
-  async disableAccount({ agent, user, hours = 0 }) {
+  async disableAccount({ agent, user, hours = 0, allowReplay = true }) {
     return this.api("POST", "/api/login/off", {
       body: { agent, user, hours: Math.max(0, Math.round(Number(hours) || 0)) },
+      retryAuth: allowReplay,
+      redirect: allowReplay ? "follow" : "error",
       timeoutMs: 12000,
     });
   }
