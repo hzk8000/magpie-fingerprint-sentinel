@@ -1,20 +1,22 @@
-# Magpie Fingerprint Guard（指纹哨兵）
+# Magpie Fingerprint Sentinel（指纹哨兵）
+
+本项目是 [WongSilver/magpie-fingerprint-guard](https://github.com/WongSilver/magpie-fingerprint-guard) v0.5.1 的独立分支。Sentinel 使用独立的插件 ID、端口和数据目录。当前版本沿用上游定时巡检策略，按需检测仍在规划中。
 
 简体中文 · [English](README.en.md) · [Magpie](https://github.com/yetone/magpie) · [lm-detector / Dubias](https://github.com/Ikaleio/dubias)
 
 一个 **独立开箱即用、零外部插件依赖** 的 [Magpie](https://github.com/yetone/magpie) 侧栏页面插件：内置上游 MIT 开源的 [`lmfpd-sdk`](https://github.com/Ikaleio/dubias)（v0.4.0）指纹识别引擎与云端模型指纹库自动热更，为多账号订阅池提供 **定时巡检、速度突变预检、二次确认、7 渠道异常推送、自动熔断与冷却自动复测** 全闭环防护。
 
-## 界面预览
+## 上游界面预览
 
-![总览与账号监控](https://raw.githubusercontent.com/WongSilver/magpie-fingerprint-guard/main/docs/preview-overview.png)
+![总览与账号监控](docs/preview-overview.png)
 
-![异常推送与分组配置](https://raw.githubusercontent.com/WongSilver/magpie-fingerprint-guard/main/docs/preview-notify.png)
+![异常推送与分组配置](docs/preview-notify.png)
 
 ---
 
 ## 独立架构 & 云端自动跟进新模型
 
-- **单插件开箱即用**：无需再额外安装其他模型指纹插件，在 Magpie 插件市场只安装「指纹哨兵」一个插件即可直接使用；无 200 条历史上限与手动检测冲突。
+- **单插件开箱即用**：无需再额外安装其他模型指纹插件，可单独安装「指纹哨兵 · Sentinel」；无 200 条历史上限与手动检测冲突。
 - **新模型发布自动热更（免更新插件）**：内置 `lmfpd-sdk v0.4.0` 默认每 **24 小时**自动检查上游 [`Ikaleio/dubias`](https://github.com/Ikaleio/dubias) 公开云端指纹库（主源 `https://lm.ikale.io/data/`，自动回退国内镜像 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`），发现新模型上线后原子下载并校验 SHA-256 立即生效，也可在界面一键手动检查更新。
 - **精准单样本重试**：通过 Magpie 原生请求头（`X-Magpie-Account` / `X-Magpie-Session`）直连本机网关定向探测订阅账号；遇到代理瞬时 `502 EOF` 或上游过载时，仅外科手术式补采失败的那 1 条样本，省额度、成功率更高。
 
@@ -46,34 +48,34 @@
 
 环境要求：支持 `page.service` 的 Magpie 版本与 Bun 1.4.4+，**无需安装任何前置插件**。
 
-在 Magpie 左侧 **扩展 → 插件 → 发现** 中直接搜索 **「指纹哨兵」** 一键安装，或命令行安装：
+通过 GitHub 安装 Sentinel 分支。
 
 ```sh
-magpie plugin add github:WongSilver/magpie-fingerprint-guard
+magpie plugin add github:hzk8000/magpie-fingerprint-sentinel
 ```
 
 或克隆到本地目录安装：
 
 ```sh
-git clone https://github.com/WongSilver/magpie-fingerprint-guard.git
-magpie plugin add ./magpie-fingerprint-guard
+git clone https://github.com/hzk8000/magpie-fingerprint-sentinel.git
+magpie plugin add ./magpie-fingerprint-sentinel
 ```
 
-安装完成后，在 Magpie 左侧插件栏点击 **「指纹哨兵」** 即可自动同步云端指纹库并配置监控模型、熔断策略与群机器人通知。
+安装完成后，在 Magpie 左侧插件栏点击 **「指纹哨兵 · Sentinel」** 即可自动同步云端指纹库并配置监控模型、熔断策略与群机器人通知。
 
 ---
 
 ## 运行机制与隐私安全
 
-- **仅监听本机回环**：插件服务仅绑定 `127.0.0.1:3489`（可通过插件选项 `port` 自定义），在 `magpie web` 远程模式下通过 Magpie 内置反代安全访问，无需额外开放公网端口。
-- **动态鉴权与密钥脱敏**：每次启动生成随机 Bearer Token 保护本地 API；配置文件、状态与指纹库缓存持久化在 `~/.config/magpie/fingerprint-guard/`（权限 `0600`），前端页面对已保存的 Webhook / Secret 自动脱敏显示。
+- **仅监听本机回环**：插件服务仅绑定 `127.0.0.1:3490`（可通过插件选项 `port` 自定义），在 `magpie web` 远程模式下通过 Magpie 内置反代安全访问，无需额外开放公网端口。
+- **动态鉴权与密钥脱敏**：每次启动生成随机 Bearer Token 保护本地 API；配置文件、状态与指纹库缓存持久化在 `~/.config/magpie/fingerprint-sentinel/`（权限 `0600`），前端页面对已保存的 Webhook / Secret 自动脱敏显示。
 - **环境变量支持**：
-  - `MAGPIE_GUARD_PORT`：自定义服务端口（默认 `3489`）
-  - `MAGPIE_GUARD_GATEWAY`：自定义 Magpie 本地网关地址（默认自动读取 `MAGPIE_ADDR` 或 `~/.config/magpie/gateway.json`）
-  - `MAGPIE_GUARD_API_KEY`：可选 Magpie 网关 Key（本机免密时留空）
-  - `MAGPIE_GUARD_BANK_SOURCE`：自定义云端镜像 URL 或本地离线指纹库目录
-  - `MAGPIE_GUARD_DATA_DIR`：自定义数据目录
-  - `MAGPIE_GUARD_TZ`：通知消息显示时区（默认 `Asia/Shanghai`）
+  - `MAGPIE_SENTINEL_PORT`：自定义服务端口（默认 `3490`）
+  - `MAGPIE_SENTINEL_GATEWAY`：自定义 Magpie 本地网关地址（默认自动读取 `MAGPIE_ADDR` 或 `~/.config/magpie/gateway.json`）
+  - `MAGPIE_SENTINEL_API_KEY`：可选 Magpie 网关 Key（本机免密时留空）
+  - `MAGPIE_SENTINEL_BANK_SOURCE`：自定义云端镜像 URL 或本地离线指纹库目录
+  - `MAGPIE_SENTINEL_DATA_DIR`：自定义数据目录
+  - `MAGPIE_SENTINEL_TZ`：通知消息显示时区（默认 `Asia/Shanghai`）
 
 ---
 

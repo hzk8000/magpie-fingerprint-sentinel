@@ -615,7 +615,7 @@
     $("#ntf-bk-enabled").checked = Boolean(n.bark?.enabled);
     $("#ntf-bk-server").value = n.bark?.server || "https://api.day.app";
     $("#ntf-bk-key").value = n.bark?.deviceKey || "";
-    $("#ntf-bk-group").value = n.bark?.group || "FingerprintGuard";
+    $("#ntf-bk-group").value = n.bark?.group || "FingerprintSentinel";
     setBadge("#status-bark", Boolean(n.bark?.enabled), Boolean(n.bark?._configured));
 
     $("#ntf-wh-enabled").checked = n.webhook.enabled;

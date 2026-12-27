@@ -43,7 +43,7 @@ function normalizeGatewayAddr(raw) {
 
 export function discoverGatewayUrl(configuredUrl = "") {
   if (configuredUrl) return normalizeGatewayAddr(configuredUrl);
-  if (process.env.MAGPIE_GUARD_GATEWAY) return normalizeGatewayAddr(process.env.MAGPIE_GUARD_GATEWAY);
+  if (process.env.MAGPIE_SENTINEL_GATEWAY) return normalizeGatewayAddr(process.env.MAGPIE_SENTINEL_GATEWAY);
   if (process.env.MAGPIE_ADDR) return normalizeGatewayAddr(process.env.MAGPIE_ADDR);
 
   try {
@@ -442,13 +442,13 @@ export class LocalFingerprintDetector {
     const cfg = this.getConfig?.();
     return {
       url: discoverGatewayUrl(cfg?.connection?.gatewayUrl),
-      apiKey: (cfg?.connection?.gatewayApiKey || process.env.MAGPIE_GUARD_API_KEY || "").trim(),
+      apiKey: (cfg?.connection?.gatewayApiKey || process.env.MAGPIE_SENTINEL_API_KEY || "").trim(),
     };
   }
 
   getBankSources() {
     const cfg = this.getConfig?.();
-    const custom = (cfg?.connection?.bankSource || process.env.MAGPIE_GUARD_BANK_SOURCE || "").trim();
+    const custom = (cfg?.connection?.bankSource || process.env.MAGPIE_SENTINEL_BANK_SOURCE || "").trim();
     if (custom) {
       return /^https?:\/\//i.test(custom)
         ? { localDir: "", urls: [custom.replace(/\/+$/, "") + "/"] }
@@ -931,7 +931,7 @@ export class LocalFingerprintDetector {
           }
         }
 
-        const session = `fp-guard-${crypto.randomUUID()}`;
+        const session = `fp-sentinel-${crypto.randomUUID()}`;
         const routeEntry = this.proxy.registerRoute({ model, account, session, api: resolvedApi, signal: combinedSignal });
         const remainSec = Math.max(10, Math.min(180, Math.floor((deadlineMs - Date.now()) / 1000)));
         try {

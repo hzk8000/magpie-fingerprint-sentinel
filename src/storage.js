@@ -47,7 +47,7 @@ export class StateStore {
         };
       }
     } catch (err) {
-      console.warn(`[fingerprint-guard] Failed to load state: ${err?.message || err}`);
+      console.warn(`[fingerprint-sentinel] Failed to load state: ${err?.message || err}`);
     }
     return createInitialState();
   }

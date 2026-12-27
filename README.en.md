@@ -1,14 +1,16 @@
-# Magpie Fingerprint Guard
+# Magpie Fingerprint Sentinel
+
+This fork of [WongSilver/magpie-fingerprint-guard](https://github.com/WongSilver/magpie-fingerprint-guard) v0.5.1 uses its own plugin ID, port (3490), and data directory (`~/.config/magpie/fingerprint-sentinel/`). The current build uses upstream scheduled patrols. On-demand monitoring is planned.
 
 [简体中文](README.md) · English · [Magpie](https://github.com/yetone/magpie) · [lm-detector / Dubias](https://github.com/Ikaleio/dubias)
 
 A **standalone, zero-external-plugin** sidebar page plugin for [Magpie](https://github.com/yetone/magpie) with a built-in MIT [`lmfpd-sdk`](https://github.com/Ikaleio/dubias) (v0.4.0) fingerprint engine and automatic daily cloud reference-bank updates. Provides **scheduled patrol, speed-spike pre-check, two-step confirmation, 7-channel alerts, automatic account circuit breaking, and cooldown auto-recheck**.
 
-## Preview
+## Upstream preview
 
-![Overview & Account Health](https://raw.githubusercontent.com/WongSilver/magpie-fingerprint-guard/main/docs/preview-overview.png)
+![Overview & Account Health](docs/preview-overview.png)
 
-![Notification Channels](https://raw.githubusercontent.com/WongSilver/magpie-fingerprint-guard/main/docs/preview-notify.png)
+![Notification Channels](docs/preview-notify.png)
 
 ---
 
@@ -35,10 +37,10 @@ A **standalone, zero-external-plugin** sidebar page plugin for [Magpie](https://
 No companion plugins required (requires Magpie with `page.service` and Bun 1.4.4+):
 
 ```sh
-magpie plugin add github:WongSilver/magpie-fingerprint-guard
+magpie plugin add github:hzk8000/magpie-fingerprint-sentinel
 ```
 
-Open **Fingerprint Guard** from the Magpie sidebar to configure models, thresholds, and notification channels.
+Open **Fingerprint Sentinel** from the Magpie sidebar to configure models, thresholds, and notification channels.
 
 ---
 

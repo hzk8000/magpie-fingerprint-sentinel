@@ -7,10 +7,10 @@
 
   const messages = {
     en: {
-      title: 'Fingerprint Guard',
-      connecting: 'Connecting to Fingerprint Guard…',
-      remote: 'Upgrade Magpie for remote plugin services, or forward port 3489 over SSH.',
-      invalidPort: 'Invalid Fingerprint Guard service port.',
+      title: 'Fingerprint Sentinel',
+      connecting: 'Connecting to Fingerprint Sentinel…',
+      remote: 'Upgrade Magpie for remote plugin services, or forward port 3490 over SSH.',
+      invalidPort: 'Invalid Fingerprint Sentinel service port.',
       failed: 'Could not connect',
       fallback: 'If the page did not open, copy this address into a browser on this computer:',
       copyAddress: 'Copy address',
@@ -18,10 +18,10 @@
       copyFallback: 'Address selected. Copy it and open it in a browser on this computer.',
     },
     'zh-Hans': {
-      title: '指纹哨兵',
-      connecting: '正在连接指纹哨兵服务…',
+      title: '指纹哨兵 · Sentinel',
+      connecting: '正在连接指纹哨兵 · Sentinel 服务…',
       remote: '请升级 Magpie 以支持远程插件服务，或通过 SSH 转发服务端口到本机。',
-      invalidPort: '指纹哨兵服务端口无效。',
+      invalidPort: '指纹哨兵 · Sentinel 服务端口无效。',
       failed: '连接失败',
       fallback: '如果页面未自动打开，请复制此地址到浏览器访问：',
       copyAddress: '复制地址',
@@ -29,10 +29,10 @@
       copyFallback: '已选中地址，请复制后在浏览器中打开。',
     },
     'zh-Hant': {
-      title: '指紋哨兵',
-      connecting: '正在連線至指紋哨兵服務…',
+      title: '指紋哨兵 · Sentinel',
+      connecting: '正在連線至指紋哨兵 · Sentinel 服務…',
       remote: '請升級 Magpie 以支援遠端外掛服務，或透過 SSH 轉送服務連接埠。',
-      invalidPort: '指紋哨兵服務連接埠無效。',
+      invalidPort: '指紋哨兵 · Sentinel 服務連接埠無效。',
       failed: '連線失敗',
       fallback: '如果頁面未自動開啟，請複製此網址到瀏覽器存取：',
       copyAddress: '複製網址',
@@ -83,7 +83,7 @@
         status.textContent = text.remote;
         return;
       }
-      const port = Number(config.port ?? (link ? link.port : 3489));
+      const port = Number(config.port ?? (link ? link.port : 3490));
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error(text.invalidPort);
       }

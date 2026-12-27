@@ -661,7 +661,7 @@ describe("LocalFingerprintDetector standalone engine", () => {
       expect(job.bank.sdk).toBe(SDK_VERSION);
       expect(sampleCalls).toBe(4);
       expect(capturedHeaders.every((h) => h.account === "demo@example.com")).toBe(true);
-      expect(capturedHeaders.every((h) => String(h.session || "").startsWith("fp-guard-"))).toBe(true);
+      expect(capturedHeaders.every((h) => String(h.session || "").startsWith("fp-sentinel-"))).toBe(true);
       expect(evaluateFingerprintJob(job, "codex/gpt-6.3-astra").verdict).toBe("ok");
     } finally {
       await detector.close();
@@ -817,7 +817,9 @@ describe("Schedule window, HTTP server, and persistence", () => {
     const srv = await startGuardServer({ port: 0, configStore, stateStore, fpClient, magpieClient, engine });
 
     try {
-      expect((await fetch(`http://127.0.0.1:${srv.port}/_guard/health`)).status).toBe(200);
+      const health = await fetch(`http://127.0.0.1:${srv.port}/_guard/health`);
+      expect(health.status).toBe(200);
+      expect((await health.json()).app).toBe("magpie-fingerprint-sentinel");
       expect((await fetch(`http://127.0.0.1:${srv.port}/api/config`)).status).toBe(401);
 
       const authHeaders = { Authorization: `Bearer ${srv.token}`, "Content-Type": "application/json" };

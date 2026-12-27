@@ -157,7 +157,7 @@ export function isWithinScheduleWindow(scheduleCfg, now = new Date()) {
 function getBeijingHour(now = new Date()) {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: process.env.MAGPIE_GUARD_TZ || "Asia/Shanghai",
+      timeZone: process.env.MAGPIE_SENTINEL_TZ || "Asia/Shanghai",
       hour: "2-digit",
       hour12: false,
     }).formatToParts(now);
@@ -344,7 +344,7 @@ export class GuardEngine extends EventEmitter {
     this.nextPatrolAt = new Date(Date.now() + delayMs).toISOString();
     this.patrolTimer = setTimeout(() => {
       this.patrolTimer = null;
-      this.runScheduledPatrol().catch((err) => console.warn(`[fingerprint-guard] Scheduled patrol error: ${err?.message || err}`));
+      this.runScheduledPatrol().catch((err) => console.warn(`[fingerprint-sentinel] Scheduled patrol error: ${err?.message || err}`));
     }, delayMs);
     if (typeof this.patrolTimer.unref === "function") this.patrolTimer.unref();
     this.emitUpdate("schedule");
@@ -363,19 +363,19 @@ export class GuardEngine extends EventEmitter {
 
     if (cfg.cooldownRecheck?.enabled) {
       this.cooldownTimer = startInterval(
-        () => this.runDueCooldownRechecks().catch((e) => console.warn(`[fingerprint-guard] Cooldown recheck error: ${e?.message || e}`)),
+        () => this.runDueCooldownRechecks().catch((e) => console.warn(`[fingerprint-sentinel] Cooldown recheck error: ${e?.message || e}`)),
         15 * 60 * 1000,
       );
     }
     if (cfg.speedWatch?.enabled) {
       this.speedTimer = startInterval(
-        () => this.runSpeedWatchScan().catch((e) => console.warn(`[fingerprint-guard] Speed watch error: ${e?.message || e}`)),
+        () => this.runSpeedWatchScan().catch((e) => console.warn(`[fingerprint-sentinel] Speed watch error: ${e?.message || e}`)),
         Math.max(5, cfg.speedWatch.intervalMinutes || 20) * 60 * 1000,
       );
     }
     if (cfg.digest?.enabled) {
       this.digestTimer = startInterval(
-        () => this.maybeSendDailyDigest().catch((e) => console.warn(`[fingerprint-guard] Daily digest error: ${e?.message || e}`)),
+        () => this.maybeSendDailyDigest().catch((e) => console.warn(`[fingerprint-sentinel] Daily digest error: ${e?.message || e}`)),
         5 * 60 * 1000,
       );
     }
@@ -596,7 +596,7 @@ export class GuardEngine extends EventEmitter {
     if (evaluation.verdict === "ok") {
       const autoRestore = Boolean(cfg.cooldownRecheck?.autoRestore);
       let restored = false;
-      let actionText = "已冷却恢复真模型，可前往「指纹哨兵」一键恢复启用";
+      let actionText = "已冷却恢复真模型，可前往「指纹哨兵 · Sentinel」一键恢复启用";
 
       if (autoRestore) {
         try {
@@ -756,7 +756,7 @@ export class GuardEngine extends EventEmitter {
       type: "daily_digest",
       level: activeFused > 0 ? "warning" : "info",
       at: nowIso,
-      title: "📊 指纹哨兵每日简报",
+      title: "📊 指纹哨兵 · Sentinel 每日简报",
       customLines,
     }).catch((e) => [{ channel: "dispatch", ok: false, error: e?.message || String(e) }]);
 
@@ -1135,7 +1135,7 @@ export class GuardEngine extends EventEmitter {
           this.runningTask = null;
           this.emitUpdate("recheck_done");
         }
-      }).catch((err) => console.warn(`[fingerprint-guard] Recheck failed for ${key}: ${err?.message || err}`));
+      }).catch((err) => console.warn(`[fingerprint-sentinel] Recheck failed for ${key}: ${err?.message || err}`));
     }, delayMs);
 
     if (typeof timer.unref === "function") timer.unref();

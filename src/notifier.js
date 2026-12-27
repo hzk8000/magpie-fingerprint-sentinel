@@ -24,7 +24,7 @@ function fmtPct(prob) {
 export function fmtBeijingTime(iso, { dateOnly = false } = {}) {
   try {
     const parts = new Intl.DateTimeFormat("zh-CN", {
-      timeZone: process.env.MAGPIE_GUARD_TZ || "Asia/Shanghai",
+      timeZone: process.env.MAGPIE_SENTINEL_TZ || "Asia/Shanghai",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -79,13 +79,13 @@ export function buildNotificationContent(event) {
   const timeStr = fmtBeijingTime(event.at);
 
   if (event.type === "test") {
-    const title = "✅ 指纹哨兵通知已连通";
+    const title = "✅ 指纹哨兵 · Sentinel 通知已连通";
     const lines = [`**状态**：推送通道配置正常`, `**时间**：${timeStr}`];
     return { title, level: "info", lines, plainLines: lines.map(stripMdBold), markdown: `### ${title}\n\n${lines.map((l) => `- ${l}`).join("\n")}` };
   }
 
   if (event.type === "daily_digest" && Array.isArray(event.customLines)) {
-    const title = event.title || "📊 指纹哨兵每日简报";
+    const title = event.title || "📊 指纹哨兵 · Sentinel 每日简报";
     const lines = [...event.customLines, `**时间**：${timeStr}`];
     return { title, level: event.level || "info", lines, plainLines: lines.map(stripMdBold), markdown: `### ${title}\n\n${lines.map((l) => `- ${l}`).join("\n")}` };
   }
@@ -228,7 +228,7 @@ export async function sendDiscord(cfg, event, fetchImpl = globalThis.fetch) {
   const { res, text } = await postJson(
     cfg.webhook.trim(),
     {
-      username: "Fingerprint Guard",
+      username: "Fingerprint Sentinel",
       embeds: [{
         title: content.title,
         description: content.lines.join("\n"),
@@ -255,7 +255,7 @@ export async function sendBark(cfg, event, fetchImpl = globalThis.fetch) {
       device_key: cfg.deviceKey.trim(),
       title: content.title,
       body: content.plainLines.join("\n"),
-      group: cfg.group || "FingerprintGuard",
+      group: cfg.group || "FingerprintSentinel",
       level: content.level === "critical" ? "timeSensitive" : "active",
     },
     { fetchImpl },
@@ -270,7 +270,7 @@ export async function sendGenericWebhook(cfg, event, fetchImpl = globalThis.fetc
   if (!cfg?.url) throw new Error("通用 Webhook URL 未配置");
   const content = buildNotificationContent(event);
   const rawBody = JSON.stringify({
-    source: "magpie-fingerprint-guard",
+    source: "magpie-fingerprint-sentinel",
     event: event.type || "alert",
     level: content.level,
     title: content.title,

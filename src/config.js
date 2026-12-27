@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const DEFAULT_PORT = 3489;
+export const DEFAULT_PORT = 3490;
 export const MASKED_PLACEHOLDER = "••••••••";
 
 const VALID_APIS = ["auto", "chat_completions", "responses", "messages"];
@@ -10,8 +10,8 @@ const VALID_TIERS = ["default", "flex", "fast", "ultrafast"];
 
 export function getDataDir(customDir) {
   if (customDir) return customDir;
-  if (process.env.MAGPIE_GUARD_DATA_DIR) return process.env.MAGPIE_GUARD_DATA_DIR;
-  return path.join(os.homedir(), ".config", "magpie", "fingerprint-guard");
+  if (process.env.MAGPIE_SENTINEL_DATA_DIR) return process.env.MAGPIE_SENTINEL_DATA_DIR;
+  return path.join(os.homedir(), ".config", "magpie", "fingerprint-sentinel");
 }
 
 export function createDefaultConfig() {
@@ -107,7 +107,7 @@ export function createDefaultConfig() {
         enabled: false,
         server: "https://api.day.app",
         deviceKey: "",
-        group: "FingerprintGuard",
+        group: "FingerprintSentinel",
       },
       webhook: {
         enabled: false,
@@ -380,7 +380,7 @@ export class ConfigStore {
         return normalizeConfig(JSON.parse(fs.readFileSync(this.filePath, "utf8")));
       }
     } catch (err) {
-      console.warn(`[fingerprint-guard] Failed to load config: ${err?.message || err}`);
+      console.warn(`[fingerprint-sentinel] Failed to load config: ${err?.message || err}`);
     }
     return createDefaultConfig();
   }

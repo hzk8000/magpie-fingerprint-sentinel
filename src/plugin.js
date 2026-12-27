@@ -19,14 +19,14 @@ async function isCompatibleServiceRunning(port) {
     });
     if (!res.ok) return false;
     const data = await res.json();
-    return data?.ok === true && data?.app === "magpie-fingerprint-guard";
+    return data?.ok === true && data?.app === "magpie-fingerprint-sentinel";
   } catch {
     return false;
   }
 }
 
 export async function startGuardService(options = {}) {
-  const port = parsePort(options.port ?? process.env.MAGPIE_GUARD_PORT, DEFAULT_PORT);
+  const port = parsePort(options.port ?? process.env.MAGPIE_SENTINEL_PORT, DEFAULT_PORT);
   const dataDir = options.dataDir;
   const pluginAutoCheckBank = typeof options.autoCheckBank === "boolean" ? options.autoCheckBank : undefined;
 
@@ -110,7 +110,7 @@ export async function startGuardService(options = {}) {
       .catch((err) => {
         const msg = err?.message || String(err);
         if (msg !== lastErrMsg) {
-          console.warn(`[fingerprint-guard] Service recovery: ${msg}`);
+          console.warn(`[fingerprint-sentinel] Service recovery: ${msg}`);
           lastErrMsg = msg;
         }
       });
@@ -142,7 +142,7 @@ export async function startGuardService(options = {}) {
 let singletonPromise;
 
 const plugin = {
-  id: "magpie-fingerprint-guard",
+  id: "magpie-fingerprint-sentinel",
   server: async (_ctx, options = {}) => {
     singletonPromise ??= startGuardService(options).catch((err) => {
       singletonPromise = undefined;

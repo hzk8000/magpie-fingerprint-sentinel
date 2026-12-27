@@ -167,7 +167,7 @@ export async function startGuardServer({
       }
 
       if (pathname === "/_guard/health" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, app: "magpie-fingerprint-guard", protocol: 1, version, port }, corsHeaders);
+        sendJson(res, 200, { ok: true, app: "magpie-fingerprint-sentinel", protocol: 1, version, port }, corsHeaders);
         return;
       }
 
@@ -356,7 +356,7 @@ export async function startGuardServer({
             sendJson(res, 503, { error: fpHealth?.error || "无法连接 Magpie 本地网关，请检查网关状态" }, corsHeaders);
             return;
           }
-          engine.runPatrol({ trigger: "manual" }).catch((e) => console.warn(`[fingerprint-guard] Manual patrol error: ${e?.message || e}`));
+          engine.runPatrol({ trigger: "manual" }).catch((e) => console.warn(`[fingerprint-sentinel] Manual patrol error: ${e?.message || e}`));
           sendJson(res, 202, { ok: true, started: true }, corsHeaders);
           return;
         }
@@ -387,7 +387,7 @@ export async function startGuardServer({
               account: body.account ? String(body.account).trim() : "",
               api: body.api ? String(body.api).trim() : "auto",
             })
-            .catch((e) => console.warn(`[fingerprint-guard] Quick probe error: ${e?.message || e}`));
+            .catch((e) => console.warn(`[fingerprint-sentinel] Quick probe error: ${e?.message || e}`));
           sendJson(res, 202, { ok: true, started: true }, corsHeaders);
           return;
         }
@@ -416,7 +416,7 @@ export async function startGuardServer({
           const provider = body.provider || (String(body.model).includes("/") ? String(body.model).split("/")[0] : "");
           engine
             .runSingleCheckNow({ provider, account: body.account || "", model: String(body.model), allowFuse: body.allowFuse !== false })
-            .catch((e) => console.warn(`[fingerprint-guard] Single check error: ${e?.message || e}`));
+            .catch((e) => console.warn(`[fingerprint-sentinel] Single check error: ${e?.message || e}`));
           sendJson(res, 202, { ok: true, started: true }, corsHeaders);
           return;
         }
