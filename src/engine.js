@@ -4,6 +4,7 @@ import { sleepAbortable } from "./local-detector.js";
 import { dispatchNotifications, fmtBeijingTime } from "./notifier.js";
 import { scanUsageSpeed } from "./speed-watch.js";
 import { DemandScheduler } from "./demand-scheduler.js";
+import { ASTRA } from "./probe-evidence.js";
 import { activityKey, applyActivityBatch, readActivityBatch } from "./activity.js";
 
 function norm(s) {
@@ -201,7 +202,8 @@ export class GuardEngine extends EventEmitter {
     this.notifyFn = notifyFn;
     this.scanSpeedFn = scanSpeedFn;
     this.reviewPolicy = reviewPolicy;
-    this.demand = onDemandProbe && new DemandScheduler(this, onDemandProbe);
+    this.scheduler = onDemandProbe && new DemandScheduler(this, onDemandProbe);
+    this.demand = configStore.get().onDemandEnabled ? this.scheduler : null;
 
     this.patrolTimer = null;
     this.nextPatrolAt = null;
@@ -365,6 +367,7 @@ export class GuardEngine extends EventEmitter {
       }
       const events = applyActivityBatch(batch, providers);
       for (const event of events) {
+        if (event.model !== ASTRA) continue;
         const reasons = this.reviewPolicy?.observe(batch.next, event) || [];
         this.demand?.observe(batch.next, event, cfg.sampleEvery, reasons);
       }
@@ -389,12 +392,14 @@ export class GuardEngine extends EventEmitter {
   }
 
   rescheduleAll() {
-    const mode = this.configStore.get().mode;
+    const { mode, onDemandEnabled } = this.configStore.get();
+    const demand = onDemandEnabled ? this.scheduler : null;
     const changed = this.mode !== mode;
-    if (changed) {
+    if (changed || demand !== this.demand) {
       this.mode = mode;
       this.modeGeneration++;
       this.demand?.abort();
+      this.demand = demand;
       if (this.runningTask?.automatic) this.runningTask.abortController.abort();
     }
     if (mode === "on_demand") {
@@ -1063,7 +1068,8 @@ export class GuardEngine extends EventEmitter {
   async runSingleCheckNow({ provider, account, model, allowFuse = true, trigger = "manual_single" }) {
     const generation = this.modeGeneration;
     const automatic = trigger !== "manual_single" && trigger !== "manual";
-    if (!automatic && this.demand && this.configStore.get().mode === "on_demand" && account) {
+    if (!automatic && this.demand && this.configStore.get().mode === "on_demand" && account &&
+        (model === ASTRA || provider + "/" + model === ASTRA)) {
       const evaluation = await this.demand.manual({ provider, account, model });
       const status = manualStatus(evaluation.verdict);
       return { status, evaluation: { ...evaluation, verdict: status } };
@@ -1118,7 +1124,7 @@ export class GuardEngine extends EventEmitter {
   }
 
   async runProbeOnly({ model, account = "", api = "auto" }) {
-    if (this.demand && this.configStore.get().mode === "on_demand" && account) {
+    if (this.demand && this.configStore.get().mode === "on_demand" && account && model === ASTRA) {
       const provider = model.split("/")[0];
       const result = await this.demand.manual({ provider, account, model });
       this.lastProbeResult = { ...result, verdict: manualStatus(result.verdict), api };
@@ -1763,7 +1769,7 @@ export class GuardEngine extends EventEmitter {
       mode: this.configStore.get().mode,
       activity: {
         targets, skipped, lastSkip, lastGap, error: this.activityError,
-        ...(this.demand && { triggers: this.demand.triggers() }),
+        ...(this.demand && this.mode === "on_demand" && { triggers: this.demand.triggers() }),
       },
       running: this.runningTask
         ? {

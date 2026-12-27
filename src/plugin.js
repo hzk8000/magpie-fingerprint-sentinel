@@ -2,6 +2,8 @@ import { ConfigStore, DEFAULT_PORT } from "./config.js";
 import { GuardEngine } from "./engine.js";
 import { LocalFingerprintDetector } from "./local-detector.js";
 import { MagpieClient } from "./magpie-client.js";
+import { OnDemandProbe } from "./on-demand-probe.js";
+import { reviewPolicy } from "./review-policy.js";
 import { startGuardServer } from "./server.js";
 import { StateStore } from "./storage.js";
 
@@ -55,11 +57,16 @@ export async function startGuardService(options = {}) {
     const magpieClient = new MagpieClient({
       getConfig: () => configStore.get(),
     });
+    const onDemandProbe = new OnDemandProbe({
+      fpClient: det, magpieClient, stateStore, getConfig: () => configStore.get(),
+    });
     eng = new GuardEngine({
       configStore,
       stateStore,
       fpClient: det,
       magpieClient,
+      onDemandProbe,
+      reviewPolicy,
     });
 
     try {
@@ -80,9 +87,12 @@ export async function startGuardService(options = {}) {
       srv = started;
       engine = eng;
       detector = det;
-      engine.start();
+      await onDemandProbe.reconcile();
+      if (!closed) engine.start();
     } catch (err) {
       eng.stop();
+      await srv?.close();
+      srv = null;
       await det.close().catch(() => {});
       if (err?.code === "EADDRINUSE" && (await isCompatibleServiceRunning(port))) {
         return;

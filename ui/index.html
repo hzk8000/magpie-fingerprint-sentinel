@@ -171,10 +171,20 @@
               <span>检测模式</span>
               <select id="cfg-mode">
                 <option value="legacy">常规巡检</option>
-                <option value="on_demand">按需（只读观察）</option>
+                <option value="on_demand">按需检测</option>
               </select>
             </label>
-            <p class="muted small">按需模式从当前日志末尾记录新增业务，取消待复检，暂停定时巡检、速度预检及冷却复测。可手动检测。</p>
+            <div id="demand-options" class="hidden">
+              <label class="switch">
+                <input id="cfg-demand-enabled" type="checkbox" />
+                <span>自动核验 Codex Astra</span>
+              </label>
+              <p class="muted small">关闭时只观察新业务。开启后，首次使用、闲置满 6 小时后恢复或出现异常时核验。每轮通常 3 次请求。</p>
+              <label>
+                <span>每多少条业务抽查一次（0 关闭）</span>
+                <input id="cfg-sample-every" type="number" min="0" step="1" />
+              </label>
+            </div>
           </div>
 
           <div class="card" id="card-schedule">
@@ -267,7 +277,7 @@
             <div class="card-head">
               <div>
                 <h2>自动熔断保护</h2>
-                <p class="muted small">二次确认降智后自动停用异常账号，并受最小保底可用数约束。</p>
+                <p class="muted small" id="fuse-description">二次确认降智后自动停用异常账号，并受最小保底可用数约束。</p>
               </div>
               <label class="switch">
                 <input id="cfg-fuse-enabled" type="checkbox" />

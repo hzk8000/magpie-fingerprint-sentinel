@@ -50,7 +50,7 @@ beforeEach(async () => {
   jest.useFakeTimers();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "demand-"));
   process.env.MAGPIE_USAGE_LOG = path.join(dir, "usage.jsonl");
-  new ConfigStore(dir).save({ mode: "on_demand", targets: [{ model }] });
+  new ConfigStore(dir).save({ mode: "on_demand", onDemandEnabled: true, targets: [{ model }] });
   accounts = ["a", "b"].map(user => ({ user, enabled: true }));
   seq = 0;
   calls = [];

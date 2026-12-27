@@ -1,4 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { ConfigStore } from "../src/config.js";
+import { startGuardService } from "../src/plugin.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -113,6 +115,7 @@ function gateway() {
       },
     }),
   });
+  mock.loadDetector = fpClient.loadDetector;
   mock.start = (evidenceWaitMs = 0) => new OnDemandProbe({
     getConfig, fpClient, usagePath, sampleRetryDelayMs: 0, evidenceWaitMs,
     magpieClient: new MagpieClient({
@@ -134,6 +137,59 @@ function gateway() {
   });
   return mock;
 }
+
+test("plugin persists active mode, schedules one verified round and records the last login result", async () => {
+  const g = gateway();
+  const original = process.env.MAGPIE_USAGE_LOG;
+  process.env.MAGPIE_USAGE_LOG = g.usagePath;
+  const detector = spyOn(LocalFingerprintDetector.prototype, "ensureDetector").mockImplementation(g.loadDetector);
+  const reservation = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const port = reservation.port;
+  await reservation.stop(true);
+  let service;
+  cleanups.push(async () => {
+    await service?.close();
+    detector.mockRestore();
+    if (original === undefined) delete process.env.MAGPIE_USAGE_LOG;
+    else process.env.MAGPIE_USAGE_LOG = original;
+  });
+  new ConfigStore(g.dir).save({ ...g.config, bank: { autoCheck: false }, targets: [{ model: target.model }] });
+  async function boot() {
+    service = await startGuardService({ port, dataDir: g.dir });
+    const url = "http://127.0.0.1:" + port;
+    const html = await (await fetch(url)).text();
+    const { token } = JSON.parse(html.match(/window\.__GUARD_BOOT__=(.*?);<\/script>/)[1]);
+    return async (route, body) => {
+      const response = await fetch(url + "/api/" + route, {
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        method: body ? "PUT" : "GET", body: JSON.stringify(body),
+      });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+  }
+  const api = await boot();
+  expect((await api("config")).onDemandEnabled).toBe(false);
+  await api("config", { onDemandEnabled: true });
+  await service.close();
+  const restarted = await boot();
+  expect((await restarted("config")).onDemandEnabled).toBe(true);
+  for (let i = 0; i < 4; i++) {
+    fs.appendFileSync(g.usagePath, JSON.stringify({
+      provider: "codex", providerAccount: target.account, session: "client-" + i, status: 200,
+      model: astra, req: target.model, t: new Date().toISOString(), rid: "business-" + i,
+    }) + "\n");
+  }
+  const deadline = Date.now() + 5000;
+  let row;
+  do {
+    await Bun.sleep(50);
+    row = Object.values((await restarted("status")).runtime.activity.targets)[0];
+  } while (!row?.lastProbe && Date.now() < deadline);
+  expect(row).toMatchObject({ count: 4, lastProbe: { verdict: "luna", management: "disabled", requests: 3 } });
+  expect(g.calls).toHaveLength(3);
+  expect(g.writes).toEqual([{ agent: "codex", user: target.account, hours: 0 }]);
+}, 10000);
 
 test("three SDK-accepted truncated samples isolate the last login once and confirm it on disk", async () => {
   const g = gateway();

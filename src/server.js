@@ -347,7 +347,7 @@ export async function startGuardServer({
         }
 
         if (pathname === "/api/patrol/run" && req.method === "POST") {
-          if (engine.runningTask) {
+          if (engine.runningTask && engine.runningTask.type !== "on_demand_probe") {
             sendJson(res, 409, { error: "当前已有巡检或复测任务正在执行中，请稍候" }, corsHeaders);
             return;
           }
@@ -372,7 +372,7 @@ export async function startGuardServer({
             sendJson(res, 400, { error: "缺少 model 参数" }, corsHeaders);
             return;
           }
-          if (engine.runningTask) {
+          if (engine.runningTask && engine.runningTask.type !== "on_demand_probe") {
             sendJson(res, 409, { error: "当前已有任务正在执行中，请稍候" }, corsHeaders);
             return;
           }
@@ -404,7 +404,7 @@ export async function startGuardServer({
             sendJson(res, 400, { error: "缺少 model 参数" }, corsHeaders);
             return;
           }
-          if (engine.runningTask) {
+          if (engine.runningTask && engine.runningTask.type !== "on_demand_probe") {
             sendJson(res, 409, { error: "当前已有任务正在执行中，请稍候" }, corsHeaders);
             return;
           }

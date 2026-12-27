@@ -17,6 +17,7 @@ export function getDataDir(customDir) {
 export function createDefaultConfig() {
   return {
     mode: "legacy",
+    onDemandEnabled: false,
     sampleEvery: 0,
     schedule: {
       enabled: true,
@@ -206,6 +207,7 @@ export function normalizeConfig(input, existing = null) {
 
   return {
     mode: ["legacy", "on_demand"].includes(src.mode) ? src.mode : prev.mode,
+    onDemandEnabled: pickBool(src.onDemandEnabled, prev.onDemandEnabled),
     sampleEvery: Number.isSafeInteger(src.sampleEvery) && src.sampleEvery >= 0 ? src.sampleEvery : prev.sampleEvery,
     schedule: {
       enabled: pickBool(s.enabled, prev.schedule.enabled),

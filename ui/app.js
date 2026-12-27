@@ -275,6 +275,9 @@
     const fusedActive = Object.values(rt.fusedAccounts || {}).filter((x) => !x.restoredAt).length;
     const pendingCount = (rt.pendingRechecks || []).length;
     const onDemand = rt.mode === "on_demand";
+    const active = onDemand && !!rt.activity?.triggers;
+    const targets = Object.values(rt.activity?.targets || {});
+    const usage = targets.reduce((n, row) => n + (row.usage?.requests || 0), 0);
     const sum = rt.lastPatrolSummary;
     const sumText = sum
       ? `正常 ${sum.ok} · 疑似 ${sum.suspect} · 降智 ${sum.degraded}${sum.error ? ` · 错 ${sum.error}` : ""}`
@@ -283,18 +286,18 @@
     $("#kpi-grid").innerHTML = `
       <div class="kpi">
         <div class="kpi-label">检测模式</div>
-        <div class="kpi-value">${onDemand ? "按需观察" : cfg.schedule.enabled ? `每 ${cfg.schedule.intervalMinutes} 分钟` : "已暂停"}</div>
-        <div class="kpi-sub">${onDemand ? "只读记录新增业务" : rt.nextPatrolAt ? `下次：${esc(fmtCountdown(rt.nextPatrolAt))}` : "可在策略页开启"}</div>
+        <div class="kpi-value">${active ? "按需核验" : onDemand ? "按需观察" : cfg.schedule.enabled ? `每 ${cfg.schedule.intervalMinutes} 分钟` : "已暂停"}</div>
+        <div class="kpi-sub">${active ? "首次、闲置恢复及异常时核验" : onDemand ? "只读记录新增业务" : rt.nextPatrolAt ? `下次：${esc(fmtCountdown(rt.nextPatrolAt))}` : "可在策略页开启"}</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">二次确认队列</div>
-        <div class="kpi-value">${pendingCount} 个</div>
-        <div class="kpi-sub">${!onDemand && cfg.recheck.enabled ? `间隔 ${cfg.recheck.delayMinutes} 分钟 · 阈值 ≥${cfg.detection.confidenceThreshold}%` : "未开启二次确认"}</div>
+        <div class="kpi-label">${onDemand ? "按需推理请求" : "二次确认队列"}</div>
+        <div class="kpi-value">${onDemand ? usage + " 次" : pendingCount + " 个"}</div>
+        <div class="kpi-sub">${onDemand ? (active && cfg.sampleEvery ? `每 ${cfg.sampleEvery} 条抽查` : "按量抽查关闭") : cfg.recheck.enabled ? `间隔 ${cfg.recheck.delayMinutes} 分钟 · 阈值 ≥${cfg.detection.confidenceThreshold}%` : "未开启二次确认"}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">自动熔断</div>
-        <div class="kpi-value">${onDemand ? "已暂停" : cfg.fuse.enabled ? `已开启（${fusedActive} 熔断中）` : "仅告警"}</div>
-        <div class="kpi-sub">${onDemand ? `${fusedActive} 个账号熔断中` : `保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}`}</div>
+        <div class="kpi-value">${onDemand && !active ? "已暂停" : !cfg.fuse.enabled ? "仅告警" : active ? "已开启" : `已开启（${fusedActive} 熔断中）`}</div>
+        <div class="kpi-sub">${onDemand ? "停用后需在 Magpie 手动恢复" : `保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}`}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">最近一次巡检</div>
@@ -309,6 +312,9 @@
     $("#activity-box").classList.toggle("hidden", mode !== "on_demand");
     if (mode !== "on_demand" || !activity) return;
     const reasons = {
+      first: "首次使用", resume: "闲置恢复", volume: "按量抽查", retry: "失败重试", manual: "手动",
+      model_moved: "模型漂移", speed_spike: "速度突增", reasoning_speed_down: "推理增加且降速",
+      reasoning_speed_up: "推理增加且提速",
       probe: "内部探测", auxiliary: "辅助请求", unsuccessful: "失败或转交", duplicate: "重复请求",
       account_missing: "账号缺失", account_unknown: "账号未匹配", account_ambiguous: "账号冲突",
       session_missing: "会话缺失", disabled: "账号停用", provider: "非 Codex", unconfigured: "未配置目标",
@@ -317,13 +323,21 @@
       oversize: "已跳过超长行", missing: "日志文件曾缺失", log_unavailable: "日志读取失败",
       directory_unavailable: "账号目录读取失败", save_failed: "状态保存失败",
     };
-    const rows = Object.values(activity.targets).map((target) => `
+    const rows = Object.values(activity.targets).map((target) => {
+      const probe = target.pending || target.lastProbe;
+      const triggers = probe?.reasons.map(r => reasons[r] || r).join("、");
+      const outcome = target.pending ? "核验中" : probe?.detail || probe?.reason || "";
+      const risk = probe?.verdict === "luna" ? `风险时段 ${fmtTime(target.lastTrustedAt)} 至 ${fmtTime(probe.at)}` : "";
+      return `
       <div class="item-row">
         <div class="item-main">
           <div class="item-title">${esc(target.account)} <span class="mono muted">${esc(target.model)}</span></div>
           <div class="item-meta">最近业务 ${esc(fmtTime(target.lastActivityAt))} · 累计 ${esc(target.count)} 条</div>
+          ${probe ? `<div class="item-meta">最近可信 ${esc(fmtTime(target.lastTrustedAt))} · 推理 ${target.usage?.requests || 0} 次 · 重试 ${target.usage?.retries || 0} 次</div>
+          <div class="small">${esc(triggers)} · ${esc(outcome)} ${esc(risk)}</div>` : ""}
         </div>
-      </div>`);
+      </div>`;
+    });
     $("#activity-list").innerHTML = rows.join("") || '<div class="empty">等待目标账号的新业务</div>';
     const skips = Object.entries(activity.skipped).map(([reason, count]) => `${reasons[reason] || reason} ${count}`);
     $("#activity-skips").textContent = skips.length ? "已跳过 · " + skips.join(" · ") : "";
@@ -539,6 +553,8 @@
     const cfg = state.config;
     if (!cfg) return;
     $("#cfg-mode").value = cfg.mode || "legacy";
+    $("#cfg-demand-enabled").checked = cfg.onDemandEnabled;
+    $("#cfg-sample-every").value = cfg.sampleEvery ?? 0;
     $("#cfg-schedule-enabled").checked = cfg.schedule.enabled;
     $("#cfg-interval").value = cfg.schedule.intervalMinutes;
     $("#cfg-delay-targets").value = cfg.schedule.delayBetweenTargetsSec;
@@ -586,7 +602,13 @@
 
   function syncPolicyVisualStates() {
     const onDemand = $("#cfg-mode").value === "on_demand";
-    for (const card of ["schedule", "recheck", "cooldown", "speed", "fuse"]) {
+    $("#demand-options").classList.toggle("hidden", !onDemand);
+    $("#card-fuse").classList.toggle("hidden", onDemand && !$("#cfg-demand-enabled").checked);
+    $("#body-fuse").classList.toggle("hidden", onDemand);
+    $("#fuse-description").textContent = onDemand
+      ? "三份同号样本核验通过且 Luna 排名第一、概率 ≥ 0.99 时尝试停用，包括最后一号。仅暂停或停用失败会告警，需人工处理。"
+      : "二次确认降智后自动停用异常账号，并受最小保底可用数约束。";
+    for (const card of ["schedule", "recheck", "cooldown", "speed"]) {
       $("#card-" + card).classList.toggle("hidden", onDemand);
     }
     $("#body-schedule")?.classList.toggle("is-dimmed", !$("#cfg-schedule-enabled").checked);
@@ -1165,6 +1187,7 @@
     $("#cfg-interval").addEventListener("input", syncPolicyVisualStates);
     [
       "#cfg-mode",
+      "#cfg-demand-enabled",
       "#cfg-schedule-enabled",
       "#cfg-recheck-enabled",
       "#cfg-fuse-enabled",
@@ -1182,6 +1205,8 @@
       btn.disabled = true;
       const body = {
         mode: $("#cfg-mode").value,
+        onDemandEnabled: $("#cfg-demand-enabled").checked,
+        sampleEvery: Number($("#cfg-sample-every").value),
         schedule: {
           enabled: $("#cfg-schedule-enabled").checked,
           intervalMinutes: Number($("#cfg-interval").value),

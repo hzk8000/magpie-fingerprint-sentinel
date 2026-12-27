@@ -196,7 +196,10 @@ export class DemandScheduler {
     const at = result.at || new Date().toISOString();
     const failed = requests == null ? null : requests - successful;
     const sampleMs = startedAt ? Date.parse(result.scoredAt || at) - Date.parse(startedAt) : null;
-    row.lastProbe = { ...pending, at, verdict, reason, requests, successful, failed, retries, sampleMs };
+    row.lastProbe = {
+      ...pending, at, verdict, reason, requests, successful, failed, retries, sampleMs,
+      management: result.management, detail: result.detail, remaining: result.remaining,
+    };
     delete row.pending;
     const usage = row.usage ??= { requests: 0, successful: 0, failed: 0, retries: 0, manualRequests: 0, unknownRounds: 0 };
     if (requests == null) usage.unknownRounds++;
