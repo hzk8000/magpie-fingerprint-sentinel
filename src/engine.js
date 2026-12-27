@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { sleepAbortable } from "./local-detector.js";
 import { dispatchNotifications, fmtBeijingTime } from "./notifier.js";
 import { scanUsageSpeed } from "./speed-watch.js";
+import { DemandScheduler } from "./demand-scheduler.js";
 import { activityKey, applyActivityBatch, readActivityBatch } from "./activity.js";
 
 function norm(s) {
@@ -169,6 +170,10 @@ function getBeijingHour(now = new Date()) {
   }
 }
 
+function manualStatus(verdict) {
+  return { trusted: "ok", luna: "degraded", unknown: "uncertain" }[verdict] || "skipped";
+}
+
 function stateKey(provider, account, model) {
   return activityKey(provider, account || "_default", model);
 }
@@ -185,6 +190,8 @@ export class GuardEngine extends EventEmitter {
     magpieClient,
     notifyFn = dispatchNotifications,
     scanSpeedFn = scanUsageSpeed,
+    onDemandProbe,
+    reviewPolicy,
   }) {
     super();
     this.configStore = configStore;
@@ -193,6 +200,8 @@ export class GuardEngine extends EventEmitter {
     this.magpieClient = magpieClient;
     this.notifyFn = notifyFn;
     this.scanSpeedFn = scanSpeedFn;
+    this.reviewPolicy = reviewPolicy;
+    this.demand = onDemandProbe && new DemandScheduler(this, onDemandProbe);
 
     this.patrolTimer = null;
     this.nextPatrolAt = null;
@@ -211,6 +220,7 @@ export class GuardEngine extends EventEmitter {
     this.pendingRechecks = new Map();
     this.runningTask = null;
     this.queue = Promise.resolve();
+    this.exclusiveQueue = this.queue;
     this.stopped = false;
   }
 
@@ -321,6 +331,7 @@ export class GuardEngine extends EventEmitter {
     this.nextPatrolAt = null;
     for (const item of this.pendingRechecks.values()) clearTimeout(item.timer);
     this.pendingRechecks.clear();
+    this.demand?.abort();
     this.runningTask?.abortController?.abort();
   }
 
@@ -335,7 +346,8 @@ export class GuardEngine extends EventEmitter {
     const generation = this.modeGeneration;
     let error = "log_unavailable";
     try {
-      const batch = readActivityBatch(this.stateStore.state.activity, cfg.targets);
+      const before = this.stateStore.state.activity;
+      const batch = readActivityBatch(before, cfg.targets);
       if (!batch) {
         if (this.activityError) {
           this.activityError = null;
@@ -346,9 +358,21 @@ export class GuardEngine extends EventEmitter {
       error = "directory_unavailable";
       const providers = batch.needsAccounts ? await this.magpieClient.getSubscriptionProviders() : [];
       if (generation !== this.modeGeneration || cfg !== this.configStore.get()) return [];
+      // A probe may have committed while the account directory was loading.
+      if (before !== this.stateStore.state.activity) {
+        const { cursor, lastGap } = batch.next;
+        batch.next = { ...structuredClone(this.stateStore.state.activity), cursor, lastGap };
+      }
       const events = applyActivityBatch(batch, providers);
+      for (const event of events) {
+        const reasons = this.reviewPolicy?.observe(batch.next, event) || [];
+        this.demand?.observe(batch.next, event, cfg.sampleEvery, reasons);
+      }
       error = "save_failed";
       this.stateStore.commitActivity(batch.next);
+      if (this.demand) {
+        for (const key of new Set(events.map(event => event.key))) this.demand.schedule(key);
+      }
       this.activityError = null;
       for (const event of events) this.emit("activity", event);
       this.emitUpdate("activity");
@@ -370,6 +394,7 @@ export class GuardEngine extends EventEmitter {
     if (changed) {
       this.mode = mode;
       this.modeGeneration++;
+      this.demand?.abort();
       if (this.runningTask?.automatic) this.runningTask.abortController.abort();
     }
     if (mode === "on_demand") {
@@ -433,6 +458,7 @@ export class GuardEngine extends EventEmitter {
     };
 
     if (cfg.mode === "on_demand") {
+      this.demand?.restore();
       this.scanActivity();
       this.activityTimer = startInterval(() => this.scanActivity(), 2000);
     }
@@ -878,10 +904,13 @@ export class GuardEngine extends EventEmitter {
     this.reschedulePatrol();
   }
 
-  enqueue(fn) {
-    const p = this.queue.then(fn, fn);
-    this.queue = p.catch(() => {});
-    return p;
+  enqueue(fn, { independent = false } = {}) {
+    // Independent account checks may overlap one another, never a legacy operation.
+    const task = (independent ? this.exclusiveQueue : this.queue).then(fn);
+    const done = task.catch(() => {});
+    if (independent) this.queue = Promise.all([this.queue, done]).then(() => {});
+    else this.exclusiveQueue = this.queue = done;
+    return task;
   }
 
   async resolvePatrolItems(cfg) {
@@ -933,9 +962,27 @@ export class GuardEngine extends EventEmitter {
     return items;
   }
 
+  finishPatrol(summary, startedAt) {
+    this.stateStore.state.lastPatrolAt = new Date().toISOString();
+    this.stateStore.state.lastPatrolDurationMs = Date.now() - startedAt;
+    this.stateStore.state.lastPatrolSummary = summary;
+    this.stateStore.save();
+    this.emitUpdate("patrol_done");
+  }
+
   async runPatrol({ trigger = "manual" } = {}) {
     const generation = this.modeGeneration;
     const automatic = trigger !== "manual";
+    if (!automatic && this.demand && this.configStore.get().mode === "on_demand") {
+      const startedAt = Date.now();
+      const items = await this.resolvePatrolItems(this.configStore.get());
+      const summary = { trigger, total: items.length, ok: 0, suspect: 0, degraded: 0, uncertain: 0, error: 0 };
+      if (generation !== this.modeGeneration || this.stopped) return summary;
+      const results = await Promise.all(items.map(item => this.runSingleCheckNow(item)));
+      for (const { status } of results) summary[status in summary ? status : "error"]++;
+      this.finishPatrol(summary, startedAt);
+      return summary;
+    }
     return this.enqueue(async () => {
       if (automatic && !this.legacyAllowed(generation)) return;
       const cfg = this.configStore.get();
@@ -963,11 +1010,7 @@ export class GuardEngine extends EventEmitter {
       if (automatic && !this.legacyAllowed(generation)) return;
       const summary = { trigger, total: items.length, ok: 0, suspect: 0, degraded: 0, uncertain: 0, error: 0 };
       if (!items.length) {
-        this.stateStore.state.lastPatrolAt = new Date().toISOString();
-        this.stateStore.state.lastPatrolDurationMs = Date.now() - startedAt;
-        this.stateStore.state.lastPatrolSummary = summary;
-        this.stateStore.save();
-        this.emitUpdate("patrol_done");
+        this.finishPatrol(summary, startedAt);
         return summary;
       }
 
@@ -1011,11 +1054,7 @@ export class GuardEngine extends EventEmitter {
         }
       } finally {
         this.runningTask = null;
-        this.stateStore.state.lastPatrolAt = new Date().toISOString();
-        this.stateStore.state.lastPatrolDurationMs = Date.now() - startedAt;
-        this.stateStore.state.lastPatrolSummary = summary;
-        this.stateStore.save();
-        this.emitUpdate("patrol_done");
+        this.finishPatrol(summary, startedAt);
       }
       return summary;
     });
@@ -1024,6 +1063,11 @@ export class GuardEngine extends EventEmitter {
   async runSingleCheckNow({ provider, account, model, allowFuse = true, trigger = "manual_single" }) {
     const generation = this.modeGeneration;
     const automatic = trigger !== "manual_single" && trigger !== "manual";
+    if (!automatic && this.demand && this.configStore.get().mode === "on_demand" && account) {
+      const evaluation = await this.demand.manual({ provider, account, model });
+      const status = manualStatus(evaluation.verdict);
+      return { status, evaluation: { ...evaluation, verdict: status } };
+    }
     return this.enqueue(async () => {
       if (automatic && !this.legacyAllowed(generation)) return { status: "skipped" };
       if (typeof this.fpClient?.checkHealth === "function") {
@@ -1074,6 +1118,13 @@ export class GuardEngine extends EventEmitter {
   }
 
   async runProbeOnly({ model, account = "", api = "auto" }) {
+    if (this.demand && this.configStore.get().mode === "on_demand" && account) {
+      const provider = model.split("/")[0];
+      const result = await this.demand.manual({ provider, account, model });
+      this.lastProbeResult = { ...result, verdict: manualStatus(result.verdict), api };
+      this.emitUpdate("probe_done");
+      return this.lastProbeResult;
+    }
     return this.enqueue(async () => {
       if (typeof this.fpClient?.checkHealth === "function") {
         const fpHealth = await this.fpClient.checkHealth();
@@ -1178,6 +1229,7 @@ export class GuardEngine extends EventEmitter {
 
   cancelRunning() {
     if (!this.runningTask?.abortController) return false;
+    this.demand?.abort();
     this.runningTask.abortController.abort();
     this.emitUpdate("cancelled");
     return true;
@@ -1709,7 +1761,10 @@ export class GuardEngine extends EventEmitter {
     const { targets, skipped, lastSkip, lastGap } = this.stateStore.state.activity;
     return {
       mode: this.configStore.get().mode,
-      activity: { targets, skipped, lastSkip, lastGap, error: this.activityError },
+      activity: {
+        targets, skipped, lastSkip, lastGap, error: this.activityError,
+        ...(this.demand && { triggers: this.demand.triggers() }),
+      },
       running: this.runningTask
         ? {
             type: this.runningTask.type,
