@@ -50,6 +50,7 @@ function routeMatches(sample, provenance, row) {
 
 function checkRecords(result, rows, account) {
   const routes = new Set();
+  const probeUsage = [];
   let verified = 0;
   for (const [index, sample] of result.samples.entries()) {
     const provenance = result.provenance[index];
@@ -69,9 +70,11 @@ function checkRecords(result, rows, account) {
     }
     if (!routeMatches(sample, provenance, row)) return { verified, reason: "请求模型或路由冲突" };
     routes.add(row.route_id);
+    const { out, flow_ms, ms, ttft_ms, reasoning } = row;
+    probeUsage.push({ out, flow_ms, ms, ttft_ms, reasoning });
     verified++;
   }
-  return { verified };
+  return { verified, probeUsage };
 }
 
 async function verifyRecords(result, account, { path, start, waitMs, signal }) {
@@ -114,7 +117,7 @@ export async function evaluateProbe(job, target, log, trustedThreshold) {
       provenance.some((p, i) => !p.session || log.sessions[i] !== p.session) || new Set(ids).size !== ids.length) {
     return { ...summary, reason: "采样标识缺失或重复" };
   }
-  const proof = await verifyRecords(result, target.account, log);
+  const { probeUsage, ...proof } = await verifyRecords(result, target.account, log);
   Object.assign(summary, proof);
   if (proof.reason) return summary;
   if (analysis?.decision !== "scored" || analysis.used_outputs !== 3 ||
@@ -129,7 +132,7 @@ export async function evaluateProbe(job, target, log, trustedThreshold) {
     return { ...summary, verdict: "luna", reason: "三份同号样本，Luna 首位且概率 ≥ 0.99" };
   }
   if (top.model === expected && probability >= trustedThreshold) {
-    return { ...summary, verdict: "trusted", reason: "三份同号样本，Astra 指纹匹配" };
+    return { ...summary, probeUsage, verdict: "trusted", reason: "三份同号样本，Astra 指纹匹配" };
   }
   return { ...summary, reason: "首位候选或概率未达到判定条件" };
 }

@@ -215,7 +215,24 @@ test.each([
   const e = await g.probes.run(target);
   expect(e.verdict).toBe("unknown");
   expect(e.verified).toBe(3);
+  expect(e.probeUsage).toBeUndefined();
   expect(g.writes).toHaveLength(0);
+});
+
+test("trusted fixed probes carry only the measured fields from the verified attempts", async () => {
+  const g = gateway();
+  g.prediction = astra;
+  g.config.detection.retryOnError = 1;
+  g.sample = s => {
+    if (s.id === 1) s.error = 429;
+    Object.assign(s.row, { out: s.id * 100, flow_ms: 1200, ms: 1800, ttft_ms: 600, reasoning: 0 });
+    if (s.id === 3) delete s.row.reasoning;
+  };
+  const result = await g.probes.run({ ...target, readOnly: true });
+  expect(result.verdict).toBe("trusted");
+  expect(result.probeUsage).toEqual([2, 3, 4].map(id => ({
+    out: id * 100, flow_ms: 1200, ms: 1800, ttft_ms: 600, reasoning: id === 3 ? undefined : 0,
+  })));
 });
 
 test.each([0.989999, 1.001, null, undefined, NaN, Infinity, "0.99"])("rejects probability %s", async probability => {
