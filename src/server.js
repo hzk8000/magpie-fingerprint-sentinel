@@ -145,20 +145,19 @@ export async function startGuardServer({
   engine.on("update", onEngineUpdate);
 
   const server = http.createServer(async (req, res) => {
+    const corsHeaders = { Vary: "Origin" };
     try {
       const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
       const pathname = url.pathname;
       const origin = req.headers.origin;
-      const corsHeaders = {
-        Vary: "Origin",
-        ...(origin && isAllowedOrigin(origin, knownUiOrigins)
-          ? {
-              "Access-Control-Allow-Origin": origin,
-              "Access-Control-Allow-Headers": "Authorization, Content-Type",
-              "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-            }
-          : {}),
-      };
+      if (origin && isAllowedOrigin(origin, knownUiOrigins)) {
+        corsHeaders["Access-Control-Allow-Origin"] = origin;
+        corsHeaders["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
+        corsHeaders["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+        if (origin === "null" && pathname.startsWith("/api/")) {
+          corsHeaders["Access-Control-Allow-Credentials"] = "true";
+        }
+      }
 
       if (req.method === "OPTIONS") {
         res.writeHead(204, corsHeaders);
@@ -213,12 +212,17 @@ export async function startGuardServer({
 
       if (pathname.startsWith("/api/")) {
         const authHeader = String(req.headers.authorization || "");
-        const provided = authHeader.startsWith("Bearer ")
-          ? authHeader.slice(7).trim()
-          : pathname === "/api/events"
-            ? String(url.searchParams.get("token") || "")
-            : "";
-        if (!timingSafeEqualStr(provided, token)) {
+        // Sandboxed frames have an opaque origin. Their preflight carries no
+        // login cookie, so accept a simple POST with the same token in its body.
+        const framed = origin === "null" && req.method === "POST" && !authHeader &&
+          req.headers["content-type"]?.split(";")[0] === "text/plain";
+        const frame = framed ? await readJsonBody(req) : null;
+        const method = framed ? frame?.method : req.method;
+        const readBody = async () => framed ? frame?.body : readJsonBody(req);
+        let provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        if (framed) provided = frame?.token;
+        if (!authHeader && pathname === "/api/events") provided = url.searchParams.get("token");
+        if (typeof provided !== "string" || !timingSafeEqualStr(provided, token)) {
           sendJson(res, 401, { error: "Unauthorized" }, corsHeaders);
           return;
         }
@@ -258,7 +262,7 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/bootstrap" && req.method === "GET") {
+        if (pathname === "/api/bootstrap" && method === "GET") {
           const [detectorHealth, magpieHealth, subProviders, catalog] = await Promise.all([
             fpClient.checkHealth(),
             magpieClient.checkHealth(),
@@ -283,19 +287,19 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/status" && req.method === "GET") {
+        if (pathname === "/api/status" && method === "GET") {
           sendJson(res, 200, { runtime: engine.getRuntimeSnapshot() }, corsHeaders);
           return;
         }
 
-        if (pathname === "/api/config" && req.method === "GET") {
+        if (pathname === "/api/config" && method === "GET") {
           sendJson(res, 200, sanitizeConfigForUI(configStore.get()), corsHeaders);
           return;
         }
 
-        if (pathname === "/api/config" && req.method === "PUT") {
+        if (pathname === "/api/config" && method === "PUT") {
           const prevConn = configStore.get()?.connection || {};
-          const saved = configStore.save(await readJsonBody(req));
+          const saved = configStore.save(await readBody());
           const nextConn = saved.connection || {};
           const gatewayChanged = prevConn.gatewayUrl !== nextConn.gatewayUrl || prevConn.gatewayApiKey !== nextConn.gatewayApiKey;
           const bankSourceChanged = prevConn.bankSource !== nextConn.bankSource;
@@ -307,24 +311,24 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/digest/send" && req.method === "POST") {
+        if (pathname === "/api/digest/send" && method === "POST") {
           sendJson(res, 200, await engine.sendDailyDigest({ trigger: "manual" }), corsHeaders);
           return;
         }
 
-        if (pathname === "/api/speed-watch/scan" && req.method === "POST") {
+        if (pathname === "/api/speed-watch/scan" && method === "POST") {
           sendJson(res, 200, { ok: true, ...(await engine.runSpeedWatchScan()) }, corsHeaders);
           return;
         }
 
-        if (pathname === "/api/proxy-risk/dismiss" && req.method === "POST") {
-          engine.dismissProxyRisk(String((await readJsonBody(req))?.provider || ""));
+        if (pathname === "/api/proxy-risk/dismiss" && method === "POST") {
+          engine.dismissProxyRisk(String((await readBody())?.provider || ""));
           sendJson(res, 200, { ok: true }, corsHeaders);
           return;
         }
 
-        if (pathname === "/api/bank/check" && req.method === "POST") {
-          const body = await readJsonBody(req).catch(() => ({}));
+        if (pathname === "/api/bank/check" && method === "POST") {
+          const body = await readBody().catch(() => ({}));
           if (typeof fpClient?.checkBankUpdate !== "function") {
             sendJson(res, 400, { error: "当前检测后端不支持手动更新指纹库" }, corsHeaders);
             return;
@@ -346,7 +350,7 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/patrol/run" && req.method === "POST") {
+        if (pathname === "/api/patrol/run" && method === "POST") {
           if (engine.runningTask && engine.runningTask.type !== "on_demand_probe") {
             sendJson(res, 409, { error: "当前已有巡检或复测任务正在执行中，请稍候" }, corsHeaders);
             return;
@@ -361,13 +365,13 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/patrol/cancel" && req.method === "POST") {
+        if (pathname === "/api/patrol/cancel" && method === "POST") {
           sendJson(res, 200, { ok: true, cancelled: engine.cancelRunning() }, corsHeaders);
           return;
         }
 
-        if (pathname === "/api/probe" && req.method === "POST") {
-          const body = await readJsonBody(req);
+        if (pathname === "/api/probe" && method === "POST") {
+          const body = await readBody();
           if (!body?.model || typeof body.model !== "string" || !body.model.trim()) {
             sendJson(res, 400, { error: "缺少 model 参数" }, corsHeaders);
             return;
@@ -392,14 +396,14 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/probe/clear" && req.method === "POST") {
+        if (pathname === "/api/probe/clear" && method === "POST") {
           engine.clearLastProbe();
           sendJson(res, 200, { ok: true }, corsHeaders);
           return;
         }
 
-        if (pathname === "/api/check-one" && req.method === "POST") {
-          const body = await readJsonBody(req);
+        if (pathname === "/api/check-one" && method === "POST") {
+          const body = await readBody();
           if (!body?.model) {
             sendJson(res, 400, { error: "缺少 model 参数" }, corsHeaders);
             return;
@@ -421,8 +425,8 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/accounts/restore" && req.method === "POST") {
-          const body = await readJsonBody(req);
+        if (pathname === "/api/accounts/restore" && method === "POST") {
+          const body = await readBody();
           if (!body?.provider || !body?.account) {
             sendJson(res, 400, { error: "缺少 provider 或 account 参数" }, corsHeaders);
             return;
@@ -440,8 +444,8 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/accounts/pause" && req.method === "POST") {
-          const body = await readJsonBody(req);
+        if (pathname === "/api/accounts/pause" && method === "POST") {
+          const body = await readBody();
           if (!body?.provider || !body?.account) {
             sendJson(res, 400, { error: "缺少 provider 或 account 参数" }, corsHeaders);
             return;
@@ -460,8 +464,8 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/notify/test" && req.method === "POST") {
-          const body = await readJsonBody(req);
+        if (pathname === "/api/notify/test" && method === "POST") {
+          const body = await readBody();
           const channel = String(body?.channel || "");
           if (!NOTIFICATION_CHANNELS.includes(channel)) {
             sendJson(res, 400, { error: `未知的通知渠道: ${channel}` }, corsHeaders);
@@ -485,7 +489,7 @@ export async function startGuardServer({
           return;
         }
 
-        if (pathname === "/api/events/clear" && req.method === "POST") {
+        if (pathname === "/api/events/clear" && method === "POST") {
           stateStore.state.events = [];
           stateStore.save();
           engine.emitUpdate("events_cleared");
@@ -500,7 +504,7 @@ export async function startGuardServer({
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not found");
     } catch (err) {
-      sendJson(res, Number(err?.status) || 500, { error: err?.message || String(err) });
+      sendJson(res, Number(err?.status) || 500, { error: err?.message || String(err) }, corsHeaders);
     }
   });
 

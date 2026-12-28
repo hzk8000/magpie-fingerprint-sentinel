@@ -827,6 +827,24 @@ describe("Schedule window, HTTP server, and persistence", () => {
       expect(boot.health.detector.mode).toBe("builtin");
       expect(boot.config.notifications.dingtalk.webhook).toBe(MASKED_PLACEHOLDER);
 
+      // A sandboxed plugin cannot send the login cookie on a CORS preflight.
+      const frameRequest = (path, payload, origin = "null") => fetch(`http://127.0.0.1:${srv.port}/api/${path}`, {
+        method: "POST", headers: { Origin: origin, "Content-Type": "text/plain;charset=UTF-8" },
+        body: JSON.stringify(payload),
+      });
+      const frameBoot = await frameRequest("bootstrap", { token: srv.token, method: "GET" });
+      expect(frameBoot.status).toBe(200);
+      expect(frameBoot.headers.get("Access-Control-Allow-Origin")).toBe("null");
+      expect(frameBoot.headers.get("Access-Control-Allow-Credentials")).toBe("true");
+      expect((await frameBoot.json()).config).toEqual(boot.config);
+      expect((await frameRequest("bootstrap", { method: "GET" })).status).toBe(401);
+      expect((await frameRequest("bootstrap", { token: srv.token, method: "GET" }, "https://example.org")).status).toBe(401);
+      const save = { method: "PUT", body: { detection: { confidenceThreshold: 91 } } };
+      expect((await frameRequest("config", { ...save, token: "wrong" })).status).toBe(401);
+      expect(configStore.get().detection.confidenceThreshold).not.toBe(91);
+      expect((await frameRequest("config", { ...save, token: srv.token })).status).toBe(200);
+      expect(configStore.get().detection.confidenceThreshold).toBe(91);
+
       const putRes = await fetch(`http://127.0.0.1:${srv.port}/api/config`, {
         method: "PUT",
         headers: authHeaders,

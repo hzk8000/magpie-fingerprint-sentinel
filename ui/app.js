@@ -1,6 +1,7 @@
 (() => {
   const boot = window.__GUARD_BOOT__ || {};
   const TOKEN = boot.token || "";
+  const sandboxed = window.origin === "null";
 
   let state = {
     version: boot.version || "0.1.0",
@@ -89,14 +90,19 @@
   }
 
   async function api(pathname, { method = "GET", body } = {}) {
-    const headers = {
-      Authorization: `Bearer ${TOKEN}`,
-      Accept: "application/json",
-    };
-    const opts = { method, headers };
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      opts.body = JSON.stringify(body);
+    const opts = { method, headers: { Accept: "application/json" } };
+    if (sandboxed) {
+      // A simple POST carries the login cookie without an anonymous preflight.
+      opts.method = "POST";
+      opts.credentials = "include";
+      opts.redirect = "error";
+      opts.body = JSON.stringify({ method, token: TOKEN, body });
+    } else {
+      opts.headers.Authorization = `Bearer ${TOKEN}`;
+      if (body !== undefined) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
     }
     const res = await fetch(`./api/${pathname}`, opts);
     if (res.status === 401) {
@@ -121,7 +127,7 @@
       } catch {}
     }
     try {
-      sse = new EventSource(`./api/events?token=${encodeURIComponent(TOKEN)}`);
+      sse = new EventSource(`./api/events?token=${encodeURIComponent(TOKEN)}`, { withCredentials: sandboxed });
       sse.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
@@ -155,6 +161,9 @@
       };
       renderAll(!silent);
     } catch (err) {
+      if (!state.catalog?.subscriptionProviders?.length) {
+        $("#accounts-list").innerHTML = '<div class="empty">账号加载失败，请检查登录状态后刷新页面。</div>';
+      }
       if (!silent) showToast(err.message, "err");
     }
   }
@@ -279,6 +288,8 @@
     const targets = Object.values(rt.activity?.targets || {});
     const usage = targets.reduce((n, row) => n + (row.usage?.requests || 0), 0);
     const sum = rt.lastPatrolSummary;
+    const recent = targets.map(t => t.lastProbe?.at).filter(Boolean).sort().at(-1);
+    const lastCheck = onDemand ? recent : rt.lastPatrolAt;
     const sumText = sum
       ? `正常 ${sum.ok} · 疑似 ${sum.suspect} · 降智 ${sum.degraded}${sum.error ? ` · 错 ${sum.error}` : ""}`
       : "尚未执行过巡检";
@@ -300,9 +311,9 @@
         <div class="kpi-sub">${onDemand ? "停用后需在 Magpie 手动恢复" : `保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}`}</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">最近一次巡检</div>
-        <div class="kpi-value">${rt.lastPatrolAt ? esc(fmtAgo(rt.lastPatrolAt)) : "暂无"}</div>
-        <div class="kpi-sub">${esc(sumText)}</div>
+        <div class="kpi-label">${onDemand ? "最近一次核验" : "最近一次巡检"}</div>
+        <div class="kpi-value">${lastCheck ? esc(fmtAgo(lastCheck)) : "暂无"}</div>
+        <div class="kpi-sub">${onDemand ? (recent ? esc(fmtTime(recent)) : "尚无核验记录") : esc(sumText)}</div>
       </div>
     `;
   }
@@ -429,8 +440,25 @@
     el.classList.remove("hidden");
   }
 
+  function demandBadge(acc, rule, target) {
+    const probe = target?.lastProbe;
+    const status = acc.enabled ? "启用中" : acc.on ? "已暂停" : "已停用";
+    if (target?.pending) return `<span class="badge info">${status} · 核验中</span>`;
+    if (!probe) {
+      const note = !rule ? "未纳入监控" : state.runtime.activity?.triggers ? "待核验" : "仅观察";
+      return `<span class="badge muted">${status}${acc.enabled ? " · " + note : ""}</span>`;
+    }
+    const event = probe.probeId && state.runtime.events?.find(e => e.type === "on_demand_probe" && e.probeId === probe.probeId);
+    const label = { trusted: "指纹可信", luna: "确认 Luna", skipped: "已跳过" }[probe.verdict] || "证据不足";
+    const cls = { trusted: acc.enabled ? "ok" : "muted", luna: "bad" }[probe.verdict] || "warn";
+    const score = event?.prediction ? ` · ${event.prediction} (${fmtPct(event.probability)})` : "";
+    return `<span class="badge ${cls}">${status} · ${label}${esc(score)}</span>`;
+  }
+
   function renderAccounts() {
     const providers = state.catalog?.subscriptionProviders || [];
+    const onDemand = state.runtime?.mode === "on_demand";
+    const targets = Object.values(state.runtime?.activity?.targets || {});
     const statesMap = state.runtime?.accountStates || {};
     const fusedMap = state.runtime?.fusedAccounts || {};
     const speedMap = state.runtime?.speedMetrics || {};
@@ -453,13 +481,21 @@
         const matchingStates = Object.values(statesMap)
           .filter((s) => s.provider === p.id && String(s.account || "").toLowerCase() === String(acc.user).toLowerCase())
           .sort((a, b) => String(b.lastCheckedAt || "").localeCompare(String(a.lastCheckedAt || "")));
-        const latest = matchingStates[0] || null;
+        const latest = onDemand ? null : matchingStates[0];
+        const rulesForAccount = onDemand ? pRules.filter(r => r.accountScope !== "selected" || r.accounts.includes(acc.user)) : [];
+        const target = onDemand && targets
+          .filter(t => t.provider === p.id && t.account === acc.user && rulesForAccount.some(r =>
+            r.model === t.model || `${p.id}/${r.model}` === t.model))
+          .sort((a, b) => Number(!!b.pending) - Number(!!a.pending) ||
+            String(b.lastProbe?.at || "").localeCompare(a.lastProbe?.at || ""))[0];
         const fuseInfo = fusedMap[`${p.id}::${acc.user}`];
         const isFusedByGuard = Boolean(fuseInfo && !fuseInfo.restoredAt && !acc.enabled);
         const isRecoveredReady = Boolean(fuseInfo?.recoveredReady && !fuseInfo.restoredAt && !acc.enabled);
 
         let primaryBadge = "";
-        if (isRecoveredReady) {
+        if (onDemand) {
+          primaryBadge = demandBadge(acc, rulesForAccount[0], target);
+        } else if (isRecoveredReady) {
           primaryBadge = `<span class="badge ok">冷却已恢复真模型 · ${esc(latest?.lastPrediction || "一致")} (${esc(fmtPct(latest?.lastProbability))})</span>`;
         } else if (isFusedByGuard) {
           const detailTag =
@@ -487,7 +523,7 @@
         }
 
         const metrics = [];
-        const checkModel = latest?.model || defaultModel;
+        const checkModel = target?.model || latest?.model || rulesForAccount[0]?.model || defaultModel;
         metrics.push(`<span class="mono">${esc(checkModel || "未配置模型")}</span>`);
 
         for (const w of (acc.quotas || []).slice(0, 2)) {
@@ -506,7 +542,9 @@
           metrics.push(`<span class="${spike ? "text-warn" : ""}" title="${esc(tip)}">${sm.recentMedianTps} tok/s${spike ? ` (+${sm.spikePct}%)` : ""}</span>`);
         }
 
-        if (latest?.lastCheckedAt) {
+        if (target?.lastProbe) {
+          metrics.push(`<span>${esc(fmtAgo(target.lastProbe.at))}核验</span>`);
+        } else if (latest?.lastCheckedAt) {
           metrics.push(`<span>${esc(fmtAgo(latest.lastCheckedAt))}巡检</span>`);
         }
         if (acc.offUntil) {
