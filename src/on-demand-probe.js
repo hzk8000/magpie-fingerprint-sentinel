@@ -55,6 +55,7 @@ export class OnDemandProbe {
   constructor({
     fpClient, magpieClient, stateStore, getConfig, notifyFn = dispatchNotifications,
     usagePath = defaultUsageLogPath(), sampleRetryDelayMs, evidenceWaitMs = 1500, now = Date.now,
+    onLunaConfirmed,
   }) {
     this.fpClient = fpClient;
     this.magpieClient = magpieClient;
@@ -65,6 +66,7 @@ export class OnDemandProbe {
     this.sampleRetryDelayMs = sampleRetryDelayMs;
     this.evidenceWaitMs = evidenceWaitMs;
     this.now = now;
+    this.onLunaConfirmed = onLunaConfirmed;
     if (!queues.has(stateStore)) queues.set(stateStore, new Map());
     this.queue = queues.get(stateStore);
     this.records = (stateStore.state.onDemandProbes ??= {});
@@ -264,6 +266,13 @@ export class OnDemandProbe {
       this.records[keyOf(event)] = previous;
       this.stateStore.state.events = history;
       throw error;
+    }
+    if (event.verdict === "luna" && !event.readOnly && event.management !== "observe" && event.management !== "none") {
+      try {
+        this.onLunaConfirmed?.(saved);
+      } catch (err) {
+        console.warn(`[fingerprint-sentinel] Session guard hook failed: ${err?.message || err}`);
+      }
     }
     if (alert) {
       const risk = (event.lastTrustedAt || "最近正常时间未知") + " 至 " + at;

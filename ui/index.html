@@ -52,6 +52,17 @@
           <p id="activity-gap" class="small"></p>
         </div>
 
+        <div id="blocked-sessions-box" class="card warn-card hidden">
+          <div class="card-head">
+            <div>
+              <h2>已熔断会话（会话守卫）</h2>
+              <p id="session-guard-status" class="muted small"></p>
+            </div>
+            <button id="btn-unblock-all-sessions" class="btn small hidden" type="button">全部解除</button>
+          </div>
+          <div id="blocked-sessions-list" class="list"></div>
+        </div>
+
         <div id="recheck-box" class="card warn-card hidden">
           <div class="card-head">
             <div>
@@ -184,6 +195,31 @@
                 <span>每多少条业务抽查一次（0 关闭）</span>
                 <input id="cfg-sample-every" type="number" min="0" step="1" />
               </label>
+              <label class="switch">
+                <input id="cfg-baseline-bootstrap" type="checkbox" />
+                <span>首次满 8 条可比业务后自动补测建立可信基线</span>
+              </label>
+              <div class="subform">
+                <label class="switch">
+                  <input id="cfg-guard-enabled" type="checkbox" />
+                  <span>启用轻量会话守卫代理（HTTP + WebSocket）</span>
+                </label>
+                <p class="muted small">确认 Luna 后中断受影响会话在途连接，并以 HTTP 403 / WS MODEL_FINGERPRINT_MISMATCH 永久拦截直至人工解除。仅覆盖经此代理入口的流量。</p>
+                <div class="form-grid cols-3">
+                  <label>
+                    <span>监听地址</span>
+                    <input id="cfg-guard-host" type="text" placeholder="127.0.0.1" />
+                  </label>
+                  <label>
+                    <span>监听端口</span>
+                    <input id="cfg-guard-port" type="number" min="1" max="65535" />
+                  </label>
+                  <label>
+                    <span>Magpie 网关上游</span>
+                    <input id="cfg-guard-upstream" type="text" placeholder="http://127.0.0.1:3425" />
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
 

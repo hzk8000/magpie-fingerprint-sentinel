@@ -306,8 +306,35 @@ export async function startGuardServer({
           if (gatewayChanged || bankSourceChanged) {
             fpClient.invalidateCaches?.({ clearDetector: bankSourceChanged });
           }
+          if (engine.sessionGuard) {
+            await engine.sessionGuard.configure(saved.sessionGuard).catch((err) => {
+              console.warn(`[fingerprint-sentinel] Session guard configure error: ${err?.message || err}`);
+            });
+          }
           engine.rescheduleAll();
           sendJson(res, 200, { ok: true, config: sanitizeConfigForUI(saved), nextPatrolAt: engine.nextPatrolAt }, corsHeaders);
+          return;
+        }
+
+        if (pathname === "/api/sessions/blocked" && method === "GET") {
+          const sessions = Object.values(stateStore.state.blockedSessions || {})
+            .sort((a, b) => Date.parse(b.blockedAt || "") - Date.parse(a.blockedAt || ""));
+          sendJson(res, 200, {
+            sessions,
+            guard: engine.sessionGuard
+              ? { ...engine.sessionGuard.getStatus(configStore.get().sessionGuard), blockedCount: sessions.length }
+              : { enabled: false, listening: false, blockedCount: sessions.length },
+          }, corsHeaders);
+          return;
+        }
+
+        if (pathname === "/api/sessions/unblock" && method === "POST") {
+          const body = await readBody();
+          if (!body?.all && (!body?.session || typeof body.session !== "string")) {
+            sendJson(res, 400, { error: "缺少 session 参数" }, corsHeaders);
+            return;
+          }
+          sendJson(res, 200, engine.unblockSessions({ session: body.session, all: body.all === true }), corsHeaders);
           return;
         }
 

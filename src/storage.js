@@ -21,6 +21,8 @@ export function createInitialState() {
     speedTriggerCooldowns: {},
     pendingRechecks: {},
     activity: initialActivity(),
+    sessionLedger: {},
+    blockedSessions: {},
     events: [],
   };
 }
@@ -49,6 +51,8 @@ export class StateStore {
           speedTriggerCooldowns: parsed.speedTriggerCooldowns || {},
           pendingRechecks: parsed.pendingRechecks || {},
           activity: { ...initialActivity(), ...parsed.activity },
+          sessionLedger: parsed.sessionLedger || {},
+          blockedSessions: parsed.blockedSessions || {},
           events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : [],
         };
       }

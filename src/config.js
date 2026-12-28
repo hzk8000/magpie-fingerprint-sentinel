@@ -20,6 +20,13 @@ export function createDefaultConfig() {
     mode: "legacy",
     onDemandEnabled: false,
     sampleEvery: 0,
+    baselineBootstrap: false,
+    sessionGuard: {
+      enabled: false,
+      listenHost: "127.0.0.1",
+      listenPort: 3426,
+      upstreamUrl: "http://127.0.0.1:3425",
+    },
     schedule: {
       enabled: true,
       intervalMinutes: 120,
@@ -211,6 +218,13 @@ export function normalizeConfig(input, existing = null) {
     mode: ["legacy", "on_demand"].includes(src.mode) ? src.mode : prev.mode,
     onDemandEnabled: pickBool(src.onDemandEnabled, prev.onDemandEnabled),
     sampleEvery: Number.isSafeInteger(src.sampleEvery) && src.sampleEvery >= 0 ? src.sampleEvery : prev.sampleEvery,
+    baselineBootstrap: pickBool(src.baselineBootstrap, prev.baselineBootstrap),
+    sessionGuard: {
+      enabled: pickBool(src.sessionGuard?.enabled, prev.sessionGuard?.enabled ?? false),
+      listenHost: pickStr(src.sessionGuard?.listenHost, prev.sessionGuard?.listenHost || "127.0.0.1") || "127.0.0.1",
+      listenPort: clampInt(src.sessionGuard?.listenPort ?? prev.sessionGuard?.listenPort ?? 3426, 1, 65535, 3426),
+      upstreamUrl: (pickStr(src.sessionGuard?.upstreamUrl, prev.sessionGuard?.upstreamUrl || "http://127.0.0.1:3425") || "http://127.0.0.1:3425").replace(/\/+$/, ""),
+    },
     schedule: {
       enabled: pickBool(s.enabled, prev.schedule.enabled),
       intervalMinutes: clampInt(s.intervalMinutes ?? prev.schedule.intervalMinutes, 5, 10080, def.schedule.intervalMinutes),

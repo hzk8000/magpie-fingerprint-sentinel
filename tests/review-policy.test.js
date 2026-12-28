@@ -228,3 +228,45 @@ test("缺少稳定账号标识的两次回执不能共同建立可信基线", ()
   f.verify({ accountId: undefined });
   expect(f.buckets()[0].trusted).toBeUndefined();
 });
+
+test("首次基线自动补测：默认关闭，开启后满 8 条可比样本触发一次，晋升后不再重复", () => {
+  const f = fixture();
+  f.verify();
+  expect(f.send(8)).toEqual([]);
+
+  const activity = { targets: {}, baselines: {} };
+  let now = Date.parse("2026-12-27T00:00:00Z");
+  const target = { provider: "codex", account: "acct", model: ASTRA };
+  reviewPolicy.settle(activity, target, {
+    ...target, accountId: "id-a", verdict: "trusted", prediction: "gpt-6.3-astra",
+    decision: "scored", verified: 3, successful: 3, probability: 0.99,
+    startedAt: new Date(now).toISOString(), scoredAt: new Date(now + 1000).toISOString(), at: new Date(now + 1000).toISOString(),
+  });
+  now += 2000;
+  let prev = null;
+  const emit = (tps) => {
+    const start = now;
+    now += 1000;
+    const at = new Date(now).toISOString();
+    const res = reviewPolicy.observe(activity, {
+      ...target, at, previousAt: prev,
+      usage: { t: new Date(start).toISOString(), effort: "medium", tier_sent: "default", out: tps, flow_ms: 1000, reasoning: 12 },
+    }, { baselineBootstrap: true });
+    prev = at;
+    return res;
+  };
+  for (let i = 0; i < 7; i++) expect(emit(100)).toEqual([]);
+  expect(emit(100)).toEqual(["baseline_bootstrap"]);
+  expect(emit(100)).toEqual([]);
+  const probeStart = now + 500;
+  const probeScored = probeStart + 1000;
+  reviewPolicy.settle(activity, target, {
+    ...target, accountId: "id-a", verdict: "trusted", prediction: "gpt-6.3-astra",
+    decision: "scored", verified: 3, successful: 3, probability: 0.99,
+    startedAt: new Date(probeStart).toISOString(), scoredAt: new Date(probeScored).toISOString(), at: new Date(probeScored).toISOString(),
+  });
+  now = probeScored + 1000;
+  const bucket = Object.values(activity.baselines[activityKey("codex", "acct", ASTRA)].business)[0];
+  expect(bucket.trusted).toMatchObject({ count: 9, tps: 100, reasoning: 12 });
+  for (let i = 0; i < 12; i++) expect(emit(100)).toEqual([]);
+});

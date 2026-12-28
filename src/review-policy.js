@@ -70,7 +70,7 @@ function compare(recent, trusted) {
   if (recent.fastCount >= MIN_SAMPLES - 1) return "speed_spike";
 }
 
-function observe(activity, event) {
+function observe(activity, event, options = {}) {
   const state = stateFor(activity, event);
   const row = event.usage;
   const at = Date.parse(event.at);
@@ -95,7 +95,20 @@ function observe(activity, event) {
   if (samples.length > MAX_CANDIDATES) samples.shift();
   const window = samples.slice(-MIN_SAMPLES).filter(s => at - s.at <= RECENT_MS);
   bucket.recent = summarize(window);
-  if (!trusted) bucket.coverage = "unverified";
+  if (!trusted) {
+    bucket.coverage = "unverified";
+    if (options.baselineBootstrap === true && !bucket.bootstrapRequested && state.confirmedAt &&
+        state.gapAt === activity.lastGap?.at && state.movedAt == null && !state.resumeAt &&
+        !Object.values(state.business).some(b => b.signal)) {
+      const opened = Date.parse(state.confirmedAt);
+      const eligible = samples.filter(s => s.start >= opened);
+      if (Number.isFinite(opened) && eligible.length >= MIN_SAMPLES) {
+        bucket.bootstrapRequested = true;
+        return ["baseline_bootstrap"];
+      }
+    }
+    return [];
+  }
   else if (at - Date.parse(trusted.confirmedAt) > MAX_AGE_MS) bucket.coverage = "expired";
   else if (window.length < MIN_SAMPLES) bucket.coverage = "insufficient";
   else bucket.coverage = "comparable";
@@ -168,6 +181,7 @@ function settle(activity, target, result) {
     }
     bucket.samples = [];
     delete bucket.signal;
+    delete bucket.bootstrapRequested;
   }
   if (Number.isFinite(finished)) state.settledAt = finished;
   state.confirmedAt = trusted ? result.scoredAt : null;

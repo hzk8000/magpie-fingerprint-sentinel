@@ -5,6 +5,7 @@ import { MagpieClient } from "./magpie-client.js";
 import { OnDemandProbe } from "./on-demand-probe.js";
 import { reviewPolicy } from "./review-policy.js";
 import { startGuardServer } from "./server.js";
+import { SessionGuardProxy } from "./session-guard.js";
 import { StateStore } from "./storage.js";
 
 function parsePort(val, fallback) {
@@ -35,6 +36,7 @@ export async function startGuardService(options = {}) {
   let srv = null;
   let engine = null;
   let detector = null;
+  let sessionGuard = null;
   let closed = false;
   let booting = null;
   let lastErrMsg = "";
@@ -57,8 +59,13 @@ export async function startGuardService(options = {}) {
     const magpieClient = new MagpieClient({
       getConfig: () => configStore.get(),
     });
+    const guardProxy = new SessionGuardProxy({
+      getBlockedSession: (sessionId) => stateStore.state.blockedSessions?.[sessionId] || null,
+      onEvent: () => eng?.emitUpdate("session_guard"),
+    });
     const onDemandProbe = new OnDemandProbe({
       fpClient: det, magpieClient, stateStore, getConfig: () => configStore.get(),
+      onLunaConfirmed: (event) => eng?.blockTaintedSessions(event),
     });
     eng = new GuardEngine({
       configStore,
@@ -67,9 +74,13 @@ export async function startGuardService(options = {}) {
       magpieClient,
       onDemandProbe,
       reviewPolicy,
+      sessionGuard: guardProxy,
     });
 
     try {
+      await guardProxy.configure(configStore.get().sessionGuard).catch((err) => {
+        console.warn(`[fingerprint-sentinel] Session guard start error: ${err?.message || err}`);
+      });
       const started = await startGuardServer({
         port,
         configStore,
@@ -80,6 +91,7 @@ export async function startGuardService(options = {}) {
       });
       if (closed) {
         eng.stop();
+        await guardProxy.close().catch(() => {});
         await det.close();
         await started.close();
         return;
@@ -87,10 +99,12 @@ export async function startGuardService(options = {}) {
       srv = started;
       engine = eng;
       detector = det;
+      sessionGuard = guardProxy;
       await onDemandProbe.reconcile();
       if (!closed) engine.start();
     } catch (err) {
       eng.stop();
+      await guardProxy.close().catch(() => {});
       await srv?.close();
       srv = null;
       await det.close().catch(() => {});
@@ -140,9 +154,11 @@ export async function startGuardService(options = {}) {
       clearInterval(recoveryTimer);
       await booting;
       engine?.stop();
+      await sessionGuard?.close().catch(() => {});
       await detector?.close();
       await srv?.close();
       engine = null;
+      sessionGuard = null;
       detector = null;
       srv = null;
     },

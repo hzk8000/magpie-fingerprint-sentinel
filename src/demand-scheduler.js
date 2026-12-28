@@ -40,8 +40,10 @@ export class DemandScheduler {
   }
 
   triggers() {
+    const cfg = this.engine.configStore.get();
     return {
-      idleMs: IDLE_MS, sampleEvery: this.engine.configStore.get().sampleEvery,
+      idleMs: IDLE_MS, sampleEvery: cfg.sampleEvery,
+      baselineBootstrap: Boolean(cfg.baselineBootstrap),
       retry: "new_activity_after_retryAt", manual: true, anomaly: Boolean(this.engine.reviewPolicy),
     };
   }

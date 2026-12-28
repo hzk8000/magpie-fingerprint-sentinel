@@ -183,6 +183,8 @@ function fuseKey(provider, account) {
   return `${provider}::${account}`;
 }
 
+const MAX_LEDGER_SESSIONS = 2000;
+
 export class GuardEngine extends EventEmitter {
   constructor({
     configStore,
@@ -193,6 +195,7 @@ export class GuardEngine extends EventEmitter {
     scanSpeedFn = scanUsageSpeed,
     onDemandProbe,
     reviewPolicy,
+    sessionGuard,
   }) {
     super();
     this.configStore = configStore;
@@ -202,6 +205,7 @@ export class GuardEngine extends EventEmitter {
     this.notifyFn = notifyFn;
     this.scanSpeedFn = scanSpeedFn;
     this.reviewPolicy = reviewPolicy;
+    this.sessionGuard = sessionGuard || null;
     this.scheduler = onDemandProbe && new DemandScheduler(this, onDemandProbe);
     this.demand = configStore.get().onDemandEnabled ? this.scheduler : null;
 
@@ -365,10 +369,14 @@ export class GuardEngine extends EventEmitter {
         const { cursor, lastGap } = batch.next;
         batch.next = { ...structuredClone(this.stateStore.state.activity), cursor, lastGap };
       }
-      const events = applyActivityBatch(batch, providers);
+      const touches = [];
+      const events = applyActivityBatch(batch, providers, { onTouch: (entry) => touches.push(entry) });
+      this.recordSessionTouches(touches);
       for (const event of events) {
         if (event.model !== ASTRA) continue;
-        const reasons = this.reviewPolicy?.observe(batch.next, event) || [];
+        const reasons = this.reviewPolicy?.observe(batch.next, event, {
+          baselineBootstrap: cfg.baselineBootstrap === true,
+        }) || [];
         this.demand?.observe(batch.next, event, cfg.sampleEvery, reasons);
       }
       error = "save_failed";
@@ -1747,6 +1755,117 @@ export class GuardEngine extends EventEmitter {
     }
   }
 
+  recordSessionTouches(touches) {
+    if (!touches?.length) return;
+    const ledger = (this.stateStore.state.sessionLedger ??= {});
+    for (const touch of touches) {
+      if (!touch?.session || /^fp-(sentinel|guard)-/i.test(touch.session)) continue;
+      const acctKey = `${touch.provider}::${touch.account}`;
+      const bucket = (ledger[acctKey] ??= {});
+      const prev = bucket[touch.session];
+      const startMs = Date.parse(touch.startAt);
+      const completedMs = Date.parse(touch.completedAt);
+      const firstAt = prev && Number.isFinite(Date.parse(prev.firstAt)) && Date.parse(prev.firstAt) < startMs
+        ? prev.firstAt
+        : (Number.isFinite(startMs) ? touch.startAt : touch.completedAt);
+      const lastAt = prev && Number.isFinite(Date.parse(prev.lastAt)) && Date.parse(prev.lastAt) > completedMs
+        ? prev.lastAt
+        : touch.completedAt;
+      bucket[touch.session] = {
+        session: touch.session,
+        provider: touch.provider,
+        account: touch.account,
+        model: touch.model,
+        firstAt,
+        lastAt,
+        count: (prev?.count || 0) + 1,
+      };
+      const keys = Object.keys(bucket);
+      if (keys.length > MAX_LEDGER_SESSIONS) {
+        const sorted = keys.sort((a, b) => Date.parse(bucket[a].lastAt || "") - Date.parse(bucket[b].lastAt || ""));
+        for (const drop of sorted.slice(0, keys.length - MAX_LEDGER_SESSIONS)) delete bucket[drop];
+      }
+    }
+  }
+
+  blockTaintedSessions(event) {
+    if (!event?.provider || !event?.account) return [];
+    const acctKey = `${event.provider}::${event.account}`;
+    const bucket = this.stateStore.state.sessionLedger?.[acctKey] || {};
+    const endMs = Date.parse(event.scoredAt || event.at || new Date().toISOString());
+    const startMs = event.lastTrustedAt ? Date.parse(event.lastTrustedAt) : null;
+    const hasStart = startMs !== null && Number.isFinite(startMs);
+    const affected = Object.values(bucket).filter((row) => {
+      if (!row?.session || /^fp-(sentinel|guard)-/i.test(row.session)) return false;
+      const firstMs = Date.parse(row.firstAt || "");
+      const lastMs = Date.parse(row.lastAt || "");
+      if (!Number.isFinite(firstMs) || !Number.isFinite(lastMs)) return false;
+      if (hasStart) return lastMs >= startMs && firstMs <= endMs;
+      return firstMs <= endMs;
+    });
+    if (!affected.length) return [];
+
+    const blocked = (this.stateStore.state.blockedSessions ??= {});
+    const blockedAt = new Date().toISOString();
+    const ids = [];
+    for (const row of affected) {
+      blocked[row.session] = {
+        session: row.session,
+        provider: event.provider,
+        account: event.account,
+        model: event.model,
+        requestedModel: event.model,
+        detectedModel: event.prediction || "gpt-5.6-luna",
+        probability: Number.isFinite(event.probability) ? event.probability : null,
+        management: event.management || "unknown",
+        reason: event.reason || "确认 Luna 指纹",
+        lastTrustedAt: event.lastTrustedAt || null,
+        confirmedAt: event.scoredAt || event.at || blockedAt,
+        firstTouchedAt: row.firstAt,
+        lastTouchedAt: row.lastAt,
+        count: row.count || 1,
+        blockedAt,
+      };
+      ids.push(row.session);
+    }
+    this.stateStore.save();
+    const aborted = this.sessionGuard?.blockSessions(ids, blocked[ids[0]]) || 0;
+    this.stateStore.addEvent({
+      type: "sessions_blocked",
+      level: "critical",
+      provider: event.provider,
+      account: event.account,
+      model: event.model,
+      title: `已熔断 ${ids.length} 个受影响会话`,
+      detail: `账号 ${event.account} 确认异常，中断在途连接 ${aborted} 条，需人工解除拦截`,
+      count: ids.length,
+      aborted,
+    });
+    this.emitUpdate("sessions_blocked");
+    return ids;
+  }
+
+  unblockSessions({ session, all = false } = {}) {
+    const blocked = (this.stateStore.state.blockedSessions ??= {});
+    const removed = [];
+    if (all) {
+      removed.push(...Object.keys(blocked));
+      this.stateStore.state.blockedSessions = {};
+    } else if (typeof session === "string" && blocked[session]) {
+      removed.push(session);
+      delete blocked[session];
+    }
+    if (!removed.length) return { ok: true, removed: [] };
+    this.stateStore.addEvent({
+      type: "sessions_unblocked",
+      level: "info",
+      title: `已人工解除 ${removed.length} 个会话拦截`,
+      detail: removed.length <= 3 ? removed.join(", ") : `${removed.slice(0, 3).join(", ")} 等 ${removed.length} 个会话`,
+    });
+    this.emitUpdate("sessions_unblocked");
+    return { ok: true, removed };
+  }
+
   getRuntimeSnapshot() {
     const pending = [...this.pendingRechecks.entries()].map(([key, item]) => ({
       key,
@@ -1765,12 +1884,18 @@ export class GuardEngine extends EventEmitter {
     }
 
     const { targets, skipped, lastSkip, lastGap } = this.stateStore.state.activity;
+    const blockedSessions = Object.values(this.stateStore.state.blockedSessions || {})
+      .sort((a, b) => Date.parse(b.blockedAt || "") - Date.parse(a.blockedAt || ""));
     return {
       mode: this.configStore.get().mode,
       activity: {
         targets, skipped, lastSkip, lastGap, error: this.activityError,
         ...(this.demand && this.mode === "on_demand" && { triggers: this.demand.triggers() }),
       },
+      sessionGuard: this.sessionGuard
+        ? { ...this.sessionGuard.getStatus(this.configStore.get().sessionGuard), blockedCount: blockedSessions.length }
+        : { enabled: false, listening: false, blockedCount: blockedSessions.length },
+      blockedSessions,
       running: this.runningTask
         ? {
             type: this.runningTask.type,

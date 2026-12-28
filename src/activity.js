@@ -128,7 +128,7 @@ export function readActivityBatch(activity, targets) {
   return { next, rows, needsAccounts: rows.some((row) => typeof row !== "string") };
 }
 
-export function applyActivityBatch({ next, rows }, providers) {
+export function applyActivityBatch({ next, rows }, providers, options = {}) {
   const accounts = providers.filter((p) => p.id === "codex").flatMap((p) => p.accounts || []);
   const seen = new Set(next.seen);
   const events = [];
@@ -160,6 +160,12 @@ export function applyActivityBatch({ next, rows }, providers) {
     const previousAt = previous?.lastActivityAt || null;
     const at = new Date(completed).toISOString();
     const target = { provider: "codex", account, model };
+    options.onTouch?.({
+      ...target,
+      session: row.session.trim().slice(0, 128),
+      startAt: typeof row.t === "string" && Number.isFinite(Date.parse(row.t)) ? row.t : at,
+      completedAt: at,
+    });
     next.targets[key] = {
       ...previous, ...target, count: (previous?.count || 0) + 1,
       lastActivityAt: previousAt && previousAt > at ? previousAt : at,

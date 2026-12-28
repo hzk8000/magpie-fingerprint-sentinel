@@ -593,6 +593,11 @@
     $("#cfg-mode").value = cfg.mode || "legacy";
     $("#cfg-demand-enabled").checked = cfg.onDemandEnabled;
     $("#cfg-sample-every").value = cfg.sampleEvery ?? 0;
+    $("#cfg-baseline-bootstrap").checked = Boolean(cfg.baselineBootstrap);
+    $("#cfg-guard-enabled").checked = Boolean(cfg.sessionGuard?.enabled);
+    $("#cfg-guard-host").value = cfg.sessionGuard?.listenHost || "127.0.0.1";
+    $("#cfg-guard-port").value = cfg.sessionGuard?.listenPort ?? 3426;
+    $("#cfg-guard-upstream").value = cfg.sessionGuard?.upstreamUrl || "http://127.0.0.1:3425";
     $("#cfg-schedule-enabled").checked = cfg.schedule.enabled;
     $("#cfg-interval").value = cfg.schedule.intervalMinutes;
     $("#cfg-delay-targets").value = cfg.schedule.delayBetweenTargetsSec;
@@ -963,12 +968,68 @@
     `;
   }
 
+  function renderBlockedSessions() {
+    const box = $("#blocked-sessions-box");
+    const statusEl = $("#session-guard-status");
+    const listEl = $("#blocked-sessions-list");
+    const unblockAllBtn = $("#btn-unblock-all-sessions");
+    if (!box || !statusEl || !listEl || !unblockAllBtn) return;
+
+    const guard = state.runtime?.sessionGuard || {};
+    const sessions = state.runtime?.blockedSessions || [];
+    const show = Boolean(guard.enabled) || sessions.length > 0 || Boolean(guard.error);
+    box.classList.toggle("hidden", !show);
+    if (!show) return;
+
+    const stateText = guard.error
+      ? `代理异常：${guard.error}`
+      : guard.listening
+        ? `监听 ${guard.listenHost}:${guard.listenPort} → ${guard.upstreamUrl} · 在途 HTTP ${guard.activeHttp || 0} / WS ${guard.activeWs || 0} · 拦截 ${guard.blockedTotal || 0} · 中断 ${guard.abortedInFlight || 0}`
+        : guard.enabled
+          ? "代理启动中或未监听"
+          : "守卫代理未启用（仅记录已熔断会话）";
+    statusEl.textContent = stateText;
+    unblockAllBtn.classList.toggle("hidden", sessions.length < 2);
+
+    if (!sessions.length) {
+      listEl.innerHTML = `<div class="empty">暂无已熔断会话。</div>`;
+      return;
+    }
+
+    listEl.innerHTML = sessions
+      .map((s) => {
+        const pct = Number.isFinite(s.probability) ? `${(s.probability * 100).toFixed(2)}%` : "未知";
+        const riskFrom = s.lastTrustedAt ? fmtTime(s.lastTrustedAt) : "历史起点";
+        return `
+          <div class="item-row">
+            <div class="item-main">
+              <div class="item-title">
+                <span class="badge bad">MODEL_FINGERPRINT_MISMATCH</span>
+                <span class="mono">${esc(s.session)}</span>
+                <span class="muted small">${esc(s.account || s.provider)}</span>
+              </div>
+              <div class="item-meta">
+                <span>检测：<strong>${esc(s.detectedModel || "gpt-5.6-luna")}</strong>（${esc(pct)}）</span>
+                <span>风险区间：${esc(riskFrom)} → ${esc(fmtTime(s.confirmedAt || s.blockedAt))}</span>
+                <span>触达 ${esc(s.count || 1)} 次 · 熔断于 ${esc(fmtTime(s.blockedAt))}</span>
+              </div>
+            </div>
+            <div class="item-actions">
+              <button type="button" class="btn small" data-unblock-session="${esc(s.session)}">解除拦截</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
   function renderRuntimeViews() {
     renderHealth();
     renderProxyRiskBanner();
     renderRunningBanner();
     renderKpis();
     renderActivity();
+    renderBlockedSessions();
     renderRecheckQueue();
     renderAccounts();
     renderProbe();
@@ -1240,6 +1301,29 @@
       $("#work-hours-row").classList.toggle("hidden", !e.target.checked);
     });
 
+    $("#btn-unblock-all-sessions")?.addEventListener("click", async () => {
+      try {
+        const res = await api("sessions/unblock", { method: "POST", body: { all: true } });
+        showToast(`已解除 ${res.removed?.length || 0} 个会话拦截`, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
+
+    $("#blocked-sessions-list")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-unblock-session]");
+      if (!btn) return;
+      const session = btn.dataset.unblockSession;
+      btn.disabled = true;
+      try {
+        await api("sessions/unblock", { method: "POST", body: { session } });
+        showToast(`已解除会话拦截：${session}`, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+        btn.disabled = false;
+      }
+    });
+
     $("#btn-save-policy").addEventListener("click", async () => {
       const lunaThreshold = $("#cfg-luna-threshold");
       const demandEnabled = $("#cfg-mode").value === "on_demand" && $("#cfg-demand-enabled").checked;
@@ -1254,6 +1338,13 @@
         mode: $("#cfg-mode").value,
         onDemandEnabled: $("#cfg-demand-enabled").checked,
         sampleEvery: Number($("#cfg-sample-every").value),
+        baselineBootstrap: $("#cfg-baseline-bootstrap").checked,
+        sessionGuard: {
+          enabled: $("#cfg-guard-enabled").checked,
+          listenHost: $("#cfg-guard-host").value.trim() || "127.0.0.1",
+          listenPort: Number($("#cfg-guard-port").value) || 3426,
+          upstreamUrl: $("#cfg-guard-upstream").value.trim() || "http://127.0.0.1:3425",
+        },
         schedule: {
           enabled: $("#cfg-schedule-enabled").checked,
           intervalMinutes: Number($("#cfg-interval").value),
