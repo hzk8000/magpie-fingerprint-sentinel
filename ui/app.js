@@ -308,7 +308,7 @@
       <div class="kpi">
         <div class="kpi-label">自动熔断</div>
         <div class="kpi-value">${onDemand && !active ? "已暂停" : !cfg.fuse.enabled ? "仅告警" : active ? "已开启" : `已开启（${fusedActive} 熔断中）`}</div>
-        <div class="kpi-sub">${onDemand ? "停用后需在 Magpie 手动恢复" : `保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}`}</div>
+        <div class="kpi-sub">${onDemand ? `Luna ≥ ${cfg.detection.lunaThreshold}% · 手动恢复` : `保底留 ${cfg.fuse.minActiveAccounts} 号 · ${cfg.fuse.durationHours > 0 ? `停 ${cfg.fuse.durationHours}h` : "停至手动恢复"}`}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">${onDemand ? "最近一次核验" : "最近一次巡检"}</div>
@@ -603,6 +603,7 @@
     $("#work-hours-row").classList.toggle("hidden", !cfg.schedule.onlyWorkHours);
 
     $("#cfg-confidence").value = cfg.detection.confidenceThreshold;
+    $("#cfg-luna-threshold").value = cfg.detection.lunaThreshold;
     $("#cfg-recheck-enabled").checked = cfg.recheck.enabled;
     $("#cfg-recheck-delay").value = cfg.recheck.delayMinutes;
     $("#cfg-only-enabled").checked = cfg.detection.onlyEnabledAccounts;
@@ -643,8 +644,9 @@
     $("#demand-options").classList.toggle("hidden", !onDemand);
     $("#card-fuse").classList.toggle("hidden", onDemand && !$("#cfg-demand-enabled").checked);
     $("#body-fuse").classList.toggle("hidden", onDemand);
+    $("#field-luna-threshold").classList.toggle("hidden", !onDemand);
     $("#fuse-description").textContent = onDemand
-      ? "三份同号样本核验通过且 Luna 排名第一、概率 ≥ 0.99 时尝试停用，包括最后一号。仅暂停或停用失败会告警，需人工处理。"
+      ? "自动核验取得三份有效同号样本，Luna 排名第一且达到阈值时尝试停用，包括最后一号。仅暂停或停用失败会告警，需人工处理。"
       : "二次确认降智后自动停用异常账号，并受最小保底可用数约束。";
     for (const card of ["schedule", "recheck", "cooldown", "speed"]) {
       $("#card-" + card).classList.toggle("hidden", onDemand);
@@ -1239,6 +1241,13 @@
     });
 
     $("#btn-save-policy").addEventListener("click", async () => {
+      const lunaThreshold = $("#cfg-luna-threshold");
+      const demandEnabled = $("#cfg-mode").value === "on_demand" && $("#cfg-demand-enabled").checked;
+      if (demandEnabled && !lunaThreshold.checkValidity()) {
+        lunaThreshold.focus();
+        showToast("Luna 自动停用阈值需为 1 到 100 的整数", "err");
+        return;
+      }
       const btn = $("#btn-save-policy");
       btn.disabled = true;
       const body = {
@@ -1256,6 +1265,7 @@
         },
         detection: {
           confidenceThreshold: Number($("#cfg-confidence").value),
+          lunaThreshold: demandEnabled ? lunaThreshold.valueAsNumber : undefined,
           onlyEnabledAccounts: $("#cfg-only-enabled").checked,
           deadlineSeconds: Number($("#cfg-deadline").value),
           sampleParallel: Number($("#cfg-sample-parallel").value),

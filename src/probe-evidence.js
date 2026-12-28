@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { DEFAULT_LUNA_THRESHOLD } from "./config.js";
 import { sleepAbortable } from "./local-detector.js";
 
 export const ASTRA = "codex/gpt-6.3-astra";
@@ -92,7 +93,7 @@ async function verifyRecords(result, account, { path, start, waitMs, signal }) {
   }
 }
 
-export async function evaluateProbe(job, target, log, trustedThreshold) {
+export async function evaluateProbe(job, target, log, trustedThreshold, lunaPercent = DEFAULT_LUNA_THRESHOLD) {
   const result = job.results?.[0];
   const samples = result?.samples ?? [];
   const provenance = result?.provenance ?? [];
@@ -128,8 +129,8 @@ export async function evaluateProbe(job, target, log, trustedThreshold) {
       analysis.prediction !== top.model || analysis.probability !== probability) {
     return { ...summary, reason: "首位候选或概率无效" };
   }
-  if (top.model === luna && probability >= 0.99) {
-    return { ...summary, verdict: "luna", reason: "三份同号样本，Luna 首位且概率 ≥ 0.99" };
+  if (top.model === luna && probability >= lunaPercent / 100) {
+    return { ...summary, verdict: "luna", reason: `三份同号样本，Luna 首位且概率 ≥ ${lunaPercent}%` };
   }
   if (top.model === expected && probability >= trustedThreshold) {
     return { ...summary, probeUsage, verdict: "trusted", reason: "三份同号样本，Astra 指纹匹配" };

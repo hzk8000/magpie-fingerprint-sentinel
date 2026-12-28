@@ -170,10 +170,13 @@ test("plugin persists active mode, schedules one verified round and records the 
   }
   const api = await boot();
   expect((await api("config")).onDemandEnabled).toBe(false);
-  await api("config", { onDemandEnabled: true });
+  expect((await api("config")).detection.lunaThreshold).toBe(99);
+  await api("config", { onDemandEnabled: true, detection: { lunaThreshold: 80 } });
+  g.probability = 0.8;
   await service.close();
   const restarted = await boot();
   expect((await restarted("config")).onDemandEnabled).toBe(true);
+  expect((await restarted("config")).detection).toMatchObject({ lunaThreshold: 80, confidenceThreshold: 85 });
   for (let i = 0; i < 4; i++) {
     fs.appendFileSync(g.usagePath, JSON.stringify({
       provider: "codex", providerAccount: target.account, session: "client-" + i, status: 200,
@@ -289,6 +292,46 @@ test("trusted fixed probes carry only the measured fields from the verified atte
   expect(result.probeUsage).toEqual([2, 3, 4].map(id => ({
     out: id * 100, flow_ms: 1200, ms: 1800, ttft_ms: 600, reasoning: id === 3 ? undefined : 0,
   })));
+});
+
+test("the Luna threshold is inclusive, independent of Astra and read-only for manual probes", async () => {
+  const g = gateway();
+  g.config.detection.lunaThreshold = 80;
+  g.probability = 0.799999;
+  expect((await g.probes.run(target)).verdict).toBe("unknown");
+  g.probability = 0.8;
+  g.prediction = astra;
+  expect((await g.probes.run(target)).verdict).toBe("unknown");
+  g.prediction = luna;
+  const manual = await g.probes.run({ ...target, manual: true });
+  expect(manual).toMatchObject({ verdict: "luna", management: "observe" });
+  expect(manual.reason).toContain("80%");
+  expect(g.writes).toHaveLength(0);
+  expect((await g.probes.run(target)).management).toBe("disabled");
+  expect(g.writes).toHaveLength(1);
+});
+
+test("raising the Luna threshold before the write prevents isolation", async () => {
+  const g = gateway();
+  g.config.detection.lunaThreshold = 80;
+  g.probability = 0.9;
+  let reads = 0;
+  g.beforeRead = () => {
+    if (++reads === 2) g.config.detection.lunaThreshold = 99;
+  };
+  const result = await g.probes.run(target);
+  expect(reads).toBe(2);
+  expect(result.verdict).toBe("skipped");
+  expect(g.writes).toHaveLength(0);
+});
+
+test("invalid Luna percentages preserve the configured value on partial saves", () => {
+  const g = gateway();
+  const store = new ConfigStore(g.dir);
+  store.save({ detection: { lunaThreshold: 80 } });
+  for (const lunaThreshold of [null, "", "0.8", 0, 0.8, 101, Infinity, -1]) {
+    expect(store.save({ detection: { lunaThreshold } }).detection.lunaThreshold).toBe(80);
+  }
 });
 
 test.each([0.989999, 1.001, null, undefined, NaN, Infinity, "0.99"])("rejects probability %s", async probability => {

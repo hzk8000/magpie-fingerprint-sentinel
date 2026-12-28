@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_PORT = 3490;
+export const DEFAULT_LUNA_THRESHOLD = 99;
 export const MASKED_PLACEHOLDER = "••••••••";
 
 const VALID_APIS = ["auto", "chat_completions", "responses", "messages"];
@@ -30,6 +31,7 @@ export function createDefaultConfig() {
     },
     detection: {
       confidenceThreshold: 85,
+      lunaThreshold: DEFAULT_LUNA_THRESHOLD,
       sampleParallel: 1,
       retryOnError: 1,
       deadlineSeconds: 300,
@@ -224,6 +226,8 @@ export function normalizeConfig(input, existing = null) {
       ),
     },
     detection: {
+      lunaThreshold: Number.isInteger(d.lunaThreshold) && d.lunaThreshold >= 1 && d.lunaThreshold <= 100
+        ? d.lunaThreshold : prev.detection.lunaThreshold,
       confidenceThreshold: clampNum(
         d.confidenceThreshold ?? prev.detection.confidenceThreshold,
         1,

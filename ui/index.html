@@ -284,6 +284,11 @@
                 <span>开启自动熔断</span>
               </label>
             </div>
+            <label id="field-luna-threshold" class="hidden">
+              <span>Luna 自动停用阈值（%）</span>
+              <input id="cfg-luna-threshold" type="number" min="1" max="100" step="1" required />
+              <small class="muted">填写 1 到 100 的整数。分数来自指纹库内候选排名。降低阈值会增加误停风险。手动核验只报告结果。</small>
+            </label>
             <div class="card-body" id="body-fuse">
               <div class="form-grid cols-3">
                 <label>

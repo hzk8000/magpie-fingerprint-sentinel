@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
+import { DEFAULT_LUNA_THRESHOLD } from "./config.js";
 import { isLoginEnabled } from "./magpie-client.js";
 import { dispatchNotifications } from "./notifier.js";
 import { ASTRA, evaluateProbe } from "./probe-evidence.js";
@@ -118,6 +119,7 @@ export class OnDemandProbe {
     const readOnly = manual || input.readOnly === true;
     const start = this.now();
     const cfg = this.getConfig();
+    const lunaThreshold = cfg.detection?.lunaThreshold ?? DEFAULT_LUNA_THRESHOLD;
     const connection = JSON.stringify(cfg.connection);
     const current = () => {
       const latest = this.getConfig();
@@ -165,8 +167,8 @@ export class OnDemandProbe {
       });
       event.bank = job.bank;
       event.scoredAt = new Date(this.now()).toISOString();
-      const threshold = (detection.confidenceThreshold ?? 85) / 100;
-      Object.assign(event, await evaluateProbe(job, { account, pin: initial.pin }, log, threshold));
+      const trustedThreshold = (detection.confidenceThreshold ?? 85) / 100;
+      Object.assign(event, await evaluateProbe(job, { account, pin: initial.pin }, log, trustedThreshold, lunaThreshold));
     } catch {
       event.reason = "检测失败或已取消";
     }
@@ -186,7 +188,11 @@ export class OnDemandProbe {
     if (!before) return this.finish(record, { ...event, management: "identity_changed" });
     if (!before.enabled) return this.finish(record, { ...event, management: "already_off" });
     if (!current()) return skip("检测已过期");
-    if (this.getConfig().fuse?.enabled !== true) return this.finish(record, { ...event, management: "observe" });
+    const latest = this.getConfig();
+    if (latest.fuse?.enabled !== true) return this.finish(record, { ...event, management: "observe" });
+    if (event.probability < (latest.detection?.lunaThreshold ?? DEFAULT_LUNA_THRESHOLD) / 100) {
+      return skip("Luna 阈值已提高，本轮未达到新阈值");
+    }
 
     event.remaining = before.remaining;
     event.intentAt = new Date(this.now()).toISOString();
